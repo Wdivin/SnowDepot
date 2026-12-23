@@ -98,7 +98,7 @@ sealed class SettingsPage : UserControl
     {
         var card = Card("Сервер сейвов");
         card.Children.Add(address);
-        card.Children.Add(Row(Idle(Command("Загрузить с сервера…", () => _ = Clone())), Idle(Command("Скопировать из папки…", () => _ = CopyRepository()))));
+        card.Children.Add(Row(Idle(Command("Загрузить с сервера…", () => AppHost.Start(Clone()))), Idle(Command("Скопировать из папки…", () => AppHost.Start(CopyRepository())))));
         Text(card, "Ветка", null, x => x.Git.Branch, (x, v) => x.Git.Branch = v ?? "");
         Text(card, "Имя сервера в Git", "Почти всегда origin.", x => x.Git.Remote, (x, v) => x.Git.Remote = v ?? "");
         Text(card, "Имя автора", "Пусто — из настроек Git.", x => x.Git.UserName, (x, v) => x.Git.UserName = v);
@@ -133,8 +133,8 @@ sealed class SettingsPage : UserControl
         Check(card, "Скачивать обновления сразу, ставить при выходе", x => x.App.DownloadUpdates, (x, v) => x.App.DownloadUpdates = v);
         updateText.Margin = new Thickness(0, 4, 0, 0);
         card.Children.Add(updateText);
-        var tools = new List<Button> { Idle(Command("Проверить обновления", () => _ = CheckUpdates())), Idle(Command("Проверить настройки", () => _ = CheckSettings())) };
-        if (host.Script.HasConfig) tools.Add(Idle(Command("Перенести из скрипта…", () => _ = Import())));
+        var tools = new List<Button> { Idle(Command("Проверить обновления", () => AppHost.Start(CheckUpdates()))), Idle(Command("Проверить настройки", () => AppHost.Start(CheckSettings()))) };
+        if (host.Script.HasConfig) tools.Add(Idle(Command("Перенести из скрипта…", () => AppHost.Start(Import()))));
         tools.Add(Command("Открыть файл настроек", () => host.OpenFile(host.Paths.SettingsFile)));
         tools.Add(Command("Сбросить все настройки", ResetAll));
         card.Children.Add(Row([.. tools]));
@@ -150,7 +150,7 @@ sealed class SettingsPage : UserControl
         Dirty = false;
         error.Text = "";
         ShowState();
-        _ = ShowAddress(settings);
+        AppHost.Start(ShowAddress(settings));
     }
 
     async Task ShowAddress(Settings settings)

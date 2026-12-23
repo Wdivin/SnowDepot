@@ -175,9 +175,7 @@ sealed partial class SaveRepository
         var changed = Tree("HEAD") != Tree(RemoteRef);
         if (ahead == 0)
         {
-            if (changed && beforeGame && config.NewerServer == NewerServerPolicy.Ask &&
-                !ui.AskAcceptServer(Describe(server), Describe(local)))
-                throw new LaunchCanceledException("Запуск отменён: сейвы с сервера не приняты.");
+            if (changed) ConfirmReplacement();
             log.Warn($"На сервере есть более новые сейвы (снимков: {behind}), локальные будут заменены.");
             if (changed) RemoteAccepted?.Invoke();
             ResetTo(server);
@@ -187,6 +185,8 @@ sealed partial class SaveRepository
         if (changed && HasOfflineMark()) return ResolveConflict(local, server);
         if (changed)
         {
+            // Так выглядят и новые сейвы после сжатия истории на другом компьютере.
+            ConfirmReplacement();
             log.Warn("Истории разошлись и содержат разные сейвы. Принимаю вариант с сервера.");
             RemoteAccepted?.Invoke();
         }
@@ -196,6 +196,12 @@ sealed partial class SaveRepository
         }
         ResetTo(server);
         return SyncResult.Diverged;
+
+        void ConfirmReplacement()
+        {
+            if (beforeGame && config.NewerServer == NewerServerPolicy.Ask && !ui.AskAcceptServer(Describe(server), Describe(local)))
+                throw new LaunchCanceledException("Запуск отменён: сейвы с сервера не приняты.");
+        }
     }
 
     SyncResult ResolveConflict(string local, string server)

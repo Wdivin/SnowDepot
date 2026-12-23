@@ -26,7 +26,7 @@ public sealed partial class MainWindow : Window
         host.Updates.Changed += ShowUpdate;
         host.BusyChanged += ShowUpdate;
         Closing += OnClosing;
-        Loaded += (_, _) => _ = CheckUpdates();
+        Loaded += (_, _) => AppHost.Start(CheckUpdates());
         Show("home");
     }
 
@@ -58,7 +58,7 @@ public sealed partial class MainWindow : Window
         switching = true;
         Menu.SelectedItem = Menu.Items.Cast<ListBoxItem>().First(x => (string)x.Tag == page);
         switching = false;
-        if (Page.Content == home) _ = home.Refresh();
+        if (Page.Content == home) AppHost.Start(home.Refresh());
     }
 
     void ShowUpdate()
@@ -77,7 +77,7 @@ public sealed partial class MainWindow : Window
     {
         if (host.Updates.State != UpdateState.Ready)
         {
-            _ = host.Updates.Download();
+            AppHost.Start(host.Updates.Download());
             return;
         }
         restart = true;

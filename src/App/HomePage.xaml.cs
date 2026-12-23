@@ -15,7 +15,7 @@ public sealed partial class HomePage : UserControl
         InitializeComponent();
         host.Ui.Progressed += ShowStep;
         host.BusyChanged += ShowBusy;
-        host.SettingsChanged += () => _ = Refresh();
+        host.SettingsChanged += () => AppHost.Start(Refresh());
     }
 
     /// <summary>Локальное состояние показывается сразу, ответ сервера приходит следом.</summary>
@@ -66,7 +66,7 @@ public sealed partial class HomePage : UserControl
         {
             case OverviewState.NotConfigured when host.Script.HasConfig:
                 Notice("Найден Snowrunner-Starter", "Настройки и личный репозиторий можно перенести из скрипта. Его папка останется как есть.",
-                    ("Перенести", () => _ = Import()), ("Настроить вручную", () => host.Go("settings")));
+                    ("Перенести", () => AppHost.Start(Import())), ("Настроить вручную", () => host.Go("settings")));
                 break;
             case OverviewState.NotConfigured:
                 Notice("Нужна настройка", "Укажи файл игры и загрузи личный репозиторий с сейвами.",
@@ -74,14 +74,14 @@ public sealed partial class HomePage : UserControl
                 break;
             case OverviewState.Problem:
                 Notice("Пока нельзя играть", overview.Message!,
-                    ("Открыть настройки", () => host.Go("settings")), ("Проверить снова", () => _ = Refresh()));
+                    ("Открыть настройки", () => host.Go("settings")), ("Проверить снова", () => AppHost.Start(Refresh())));
                 break;
             case OverviewState.Busy:
-                Notice("Игра уже идёт", overview.Message!, ("Проверить снова", () => _ = Refresh()));
+                Notice("Игра уже идёт", overview.Message!, ("Проверить снова", () => AppHost.Start(Refresh())));
                 break;
             case OverviewState.Interrupted:
                 Notice("Прошлая игра не завершена", "Компьютер или SnowDepot выключились раньше времени. Сыгранное можно сохранить, а общую папку вернуть на место.",
-                    ("Только восстановить", () => _ = Execute(x => x.Recover())));
+                    ("Только восстановить", () => AppHost.Start(Execute(x => x.Recover()))));
                 break;
             default:
                 NoticeCard.Visibility = Visibility.Collapsed;
@@ -111,8 +111,8 @@ public sealed partial class HomePage : UserControl
         await Refresh();
     }
 
-    void OnRefresh(object sender, RoutedEventArgs e) => _ = Refresh();
-    void OnPlay(object sender, RoutedEventArgs e) => _ = Execute(x => x.Play());
+    void OnRefresh(object sender, RoutedEventArgs e) => AppHost.Start(Refresh());
+    void OnPlay(object sender, RoutedEventArgs e) => AppHost.Start(Execute(x => x.Play()));
 
     internal async Task Execute(Func<Launcher, LauncherResult> action)
     {

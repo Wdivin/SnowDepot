@@ -72,6 +72,9 @@ sealed class AppHost
         window.Activate();
     }
 
+    /// <summary>Запуск без ожидания. Непредвиденная ошибка попадёт в общий обработчик, а не потеряется.</summary>
+    public static async void Start(Task task) => await task;
+
     public void Go(string page) => Navigate?.Invoke(page);
 
     /// <summary>Выполняет операцию в фоне. Одновременно может идти только одна.</summary>

@@ -47,6 +47,26 @@ public sealed class PolicyTests
     }
 
     [Fact]
+    public void Newer_saves_are_confirmed_after_compaction_elsewhere()
+    {
+        using var box = new Sandbox();
+        box.Settings.Git.NewerServer = NewerServerPolicy.Ask;
+        box.SaveSettings();
+        box.PushFromOther("50");
+        // Другой компьютер сжал историю: общих снимков с сервером больше нет.
+        var other = Path.Combine(box.Root, "other-clone");
+        Sandbox.Git(other, "checkout", "--quiet", "--orphan", "compacted");
+        Sandbox.Git(other, "commit", "--quiet", "-m", "compacted");
+        Sandbox.Git(other, "push", "--quiet", "--force", "origin", "compacted:main");
+
+        box.Run("play", 1, "N");
+        Assert.Equal("0", box.LocalSave);
+        box.Run("play", 0, "Y");
+        Assert.Equal("51", box.ServerSave);
+        box.AssertClean();
+    }
+
+    [Fact]
     public void Same_saves_need_no_confirmation()
     {
         using var box = new Sandbox();

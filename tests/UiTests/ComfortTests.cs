@@ -43,12 +43,16 @@ public sealed partial class WindowTests
     public Task Author_and_terms_are_shown() => UiThread.Run(async () =>
     {
         using var box = new Sandbox();
-        using var screen = new Screen(box);
+        using var screen = new Screen(box, "Закрыть");
         await screen.OpenSettings("О программе");
         Assert.True(screen.Shows("Автор: Wdivin"));
         Assert.True(screen.Shows("на свой страх и риск"));
         await screen.Click("Лицензия MIT");
-        Assert.Equal(["https://github.com/Wdivin/SnowDepot/blob/main/LICENSE"], screen.Opened);
+        var license = About.ReadLicense();
+        Assert.Contains("Copyright (c) 2026 Wdivin", license);
+        Assert.EndsWith("SOFTWARE.", license);
+        Assert.Contains(".NET Foundation", screen.Dialogs[0].Message);
+        await ShotDialog(screen.Dialogs[0], "dialog-license");
     });
 
     [Fact]
@@ -213,6 +217,36 @@ public sealed partial class WindowTests
         Assert.True(screen.Window.IsVisible);
         return Task.CompletedTask;
     });
+
+    [Fact]
+    public Task Window_returns_maximized_and_above_others() => UiThread.Run(() =>
+    {
+        using var box = new Sandbox();
+        using var screen = new Screen(box);
+        screen.Window.WindowState = WindowState.Maximized;
+        screen.Window.WindowState = WindowState.Minimized;
+        var other = new Window { Width = 200, Height = 100 };
+        UiThread.ShowHidden(other);
+        Assert.False(IsAbove(screen.Window, other));
+        screen.Host.ShowWindow();
+        Assert.Equal(WindowState.Maximized, screen.Window.WindowState);
+        Assert.True(IsAbove(screen.Window, other));
+        Assert.False(screen.Window.Topmost);
+        other.Close();
+        return Task.CompletedTask;
+    });
+
+    static bool IsAbove(Window upper, Window lower)
+    {
+        const uint next = 2;
+        var target = new WindowInteropHelper(lower).Handle;
+        for (var x = GetWindow(new WindowInteropHelper(upper).Handle, next); x != IntPtr.Zero; x = GetWindow(x, next))
+            if (x == target) return true;
+        return false;
+    }
+
+    [DllImport("user32.dll")]
+    static extern IntPtr GetWindow(IntPtr window, uint command);
 
     [DllImport("user32.dll")]
     static extern IntPtr SendMessage(IntPtr window, int message, IntPtr wParam, IntPtr lParam);

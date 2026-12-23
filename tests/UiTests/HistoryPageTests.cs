@@ -50,6 +50,44 @@ public sealed partial class WindowTests
         await UiThread.Shot(screen.Window, "history-restored");
     });
 
+    /// <summary>Те же страницы с вымышленными данными: снимки для README.</summary>
+    [Fact]
+    public Task Pictures_for_the_readme() => UiThread.Run(async () =>
+    {
+        using var box = new Sandbox();
+        box.Settings.Git.ComputerName = "ДОМ";
+        box.SaveSettings();
+        (string Level, int Rank, long Money, string Computer, string Date)[] games =
+        [
+            ("level_us_01_01", 9, 184_300, "ДОМ", "2026-12-12T21:40:00"),
+            ("level_us_02_01", 14, 412_750, "НОУТБУК", "2026-12-14T19:05:00"),
+            ("level_ru_02_01", 18, 655_200, "ДОМ", "2026-12-17T22:15:00"),
+            ("level_ru_08_02", 21, 903_480, "НОУТБУК", "2026-12-19T20:30:00"),
+            ("level_us_16_01", 23, 1_142_900, "ДОМ", "2026-12-21T23:10:00"),
+        ];
+        foreach (var (level, rank, money, computer, date) in games)
+        {
+            File.WriteAllText(Path.Combine(box.RepoSaves, "CompleteSave.cfg"), SummaryTests.SaveText(level, money, rank));
+            Sandbox.Git(box.Repo, "add", "-A");
+            Environment.SetEnvironmentVariable("GIT_COMMITTER_DATE", date);
+            try { Sandbox.Git(box.Repo, ["commit", "--quiet", .. date == games[0].Date ? ["--amend"] : Array.Empty<string>(), "-m", $"SnowRunner [{computer}] [player] [2026-12-01_12-00-00]"]); }
+            finally { Environment.SetEnvironmentVariable("GIT_COMMITTER_DATE", null); }
+        }
+        Sandbox.Git(box.Repo, "push", "--quiet", "--force", "origin", "main");
+
+        using var screen = new Screen(box);
+        await screen.Until(() => screen.Shows("Совпадают с сервером."), "состояние сервера");
+        CheckNames(screen);
+        await UiThread.Shot(screen.Window, "readme-home");
+        await OpenHistory(screen, "Снимки", 1);
+        await screen.Until(() => screen.Shows("Вашингтон, Бухта Солес") && screen.All<TextBlock>().All(x => x.Text != "…"), "подробности");
+        CheckNames(screen);
+        await UiThread.Shot(screen.Window, "readme-history");
+
+        static void CheckNames(Screen screen) => Assert.DoesNotContain(screen.All<TextBlock>(),
+            x => x.Text.Contains(Environment.MachineName, StringComparison.OrdinalIgnoreCase));
+    });
+
     [Fact]
     public Task Copy_is_deleted_after_a_question() => UiThread.Run(async () =>
     {

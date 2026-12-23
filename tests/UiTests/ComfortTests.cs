@@ -40,6 +40,18 @@ public sealed partial class WindowTests
     });
 
     [Fact]
+    public Task Author_and_terms_are_shown() => UiThread.Run(async () =>
+    {
+        using var box = new Sandbox();
+        using var screen = new Screen(box);
+        await screen.OpenSettings("О программе");
+        Assert.True(screen.Shows("Автор: Wdivin"));
+        Assert.True(screen.Shows("на свой страх и риск"));
+        await screen.Click("Лицензия MIT");
+        Assert.Equal(["https://github.com/Wdivin/SnowDepot/blob/main/LICENSE"], screen.Opened);
+    });
+
+    [Fact]
     public Task Settings_reopen_on_the_last_tab() => UiThread.Run(async () =>
     {
         using var box = new Sandbox();
@@ -79,6 +91,7 @@ public sealed partial class WindowTests
         using var screen = new Screen(box);
 
         await screen.Until(() => screen.Shows("Подпись сейвов"), "подпись");
+        Assert.True(screen.Shows("на свой страх и риск"));
         await UiThread.Shot(screen.Window, "wizard-git");
         screen.Field("Имя").Text = "";
         await screen.Click("Далее");
@@ -92,6 +105,17 @@ public sealed partial class WindowTests
         Assert.True(screen.Shows("Такого файла нет."));
         await UiThread.Shot(screen.Window, "wizard-game");
         screen.Field("Файл игры").Text = box.GameExe;
+        Assert.False(screen.Shows("на свой страх и риск"));
+        var foreign = Path.Combine(box.Root, "чужая");
+        Directory.CreateDirectory(foreign);
+        File.WriteAllText(Path.Combine(foreign, "отчёт.txt"), "1");
+        foreach (var (wrong, message) in new[] { (Path.Combine(box.Root, "нет", "remote"), "Папка сейвов не найдена"), (foreign, "нет сохранений SnowRunner") })
+        {
+            screen.Field("Папка сейвов").Text = wrong;
+            await screen.Click("Далее");
+            Assert.True(screen.Shows(message), message);
+        }
+        screen.Field("Папка сейвов").Text = box.Shared + "\\";
         await screen.Click("Далее");
         await UiThread.Shot(screen.Window, "wizard-saves");
 
@@ -107,6 +131,7 @@ public sealed partial class WindowTests
         await UiThread.Shot(screen.Window, "wizard-done");
 
         Assert.Equal("5", Sandbox.Git(server, "show", "main:remote/save.cfg"));
+        Assert.Null(Settings.Load(box.Paths.SettingsFile).Folders.SharedSaves);
         Assert.Contains("[Дом]", Sandbox.Git(server, "log", "-1", "--format=%s", "main"));
         await screen.Click("На главную");
         await screen.Click("Играть");

@@ -16,6 +16,12 @@ public sealed class Launcher(AppPaths paths, ILauncherUi ui)
 
     public string? LogFile => log.FilePath;
 
+    /// <summary>Текст последней ошибки для показа игроку.</summary>
+    public string? LastError { get; private set; }
+
+    /// <summary>Операцию остановил сам игрок в диалоге.</summary>
+    public bool Canceled { get; private set; }
+
     /// <summary>Проверяет готовность, ничего не меняя, кроме собственного лога.</summary>
     public LauncherResult Check() => Guarded("Проверка", exclusive: false, (config, error) =>
     {
@@ -93,7 +99,7 @@ public sealed class Launcher(AppPaths paths, ILauncherUi ui)
         try
         {
             log.Info($"SnowDepot {typeof(Launcher).Assembly.GetName().Version?.ToString(3)}. Режим: {mode}.");
-            if (exclusive) hold = AcquireLock();
+            if (exclusive) hold = SessionLock.Acquire(paths);
             if (config is not null)
             {
                 log.Info($"Игра: {config.GameExe}");
@@ -104,6 +110,8 @@ public sealed class Launcher(AppPaths paths, ILauncherUi ui)
         }
         catch (Exception ex)
         {
+            LastError = ex.Message;
+            Canceled = ex is LaunchCanceledException;
             log.Write(LogLevel.Error, ex.Message);
             WriteDiagnostics(ex);
             ProtectSaves();
@@ -114,19 +122,6 @@ public sealed class Launcher(AppPaths paths, ILauncherUi ui)
         {
             game?.Dispose();
             hold?.Dispose();
-        }
-    }
-
-    FileStream AcquireLock()
-    {
-        Directory.CreateDirectory(paths.DataRoot);
-        try
-        {
-            return new FileStream(paths.LockFile, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
-        }
-        catch (IOException ex)
-        {
-            throw new LauncherException("SnowDepot уже выполняет игру или восстановление. Дождись завершения.", ex);
         }
     }
 
@@ -188,6 +183,7 @@ public sealed class Launcher(AppPaths paths, ILauncherUi ui)
     {
         var (location, recordedRepository) = Locate(config);
         if (!location.HasManifest) return null;
+        ui.Progress(LauncherStep.Recover);
 
         log.Warn("Обнаружена незавершённая сессия.");
         var pending = SessionManifest.Read(location.ManifestPath);
@@ -233,7 +229,7 @@ public sealed class Launcher(AppPaths paths, ILauncherUi ui)
         // Офлайн-сейвы сначала записываются: только тогда можно выбрать между ними и новыми сейвами с сервера.
         if (session!.PlayedSuperseded || !session.Offline)
         {
-            if (repository.Sync(askOffline: false) == SyncResult.Offline) session.Offline = true;
+            if (repository.Sync(beforeGame: false) == SyncResult.Offline) session.Offline = true;
         }
         repository.ValidateSnapshot();
         repository.ValidateFreeSpace(files!.Parent, repair.PlayedPath);
@@ -257,13 +253,14 @@ public sealed class Launcher(AppPaths paths, ILauncherUi ui)
     void PlayNewSession(LauncherConfig config, SaveRepository repository)
     {
         RequireGameStopped(config);
-        var offline = repository.Sync(askOffline: true) == SyncResult.Offline;
+        var offline = repository.Sync(beforeGame: true) == SyncResult.Offline;
         repository.ValidateSnapshot();
 
         files = new SessionFiles(config.SharedSaves, paths, log);
         repository.ValidateFreeSpace(files.Parent);
         if (files.HasManifest) throw new LauncherException("Другой пользователь уже начал игру. Дождись её завершения.");
 
+        ui.Progress(LauncherStep.Prepare);
         originalRestored = false;
         session = new SessionManifest
         {
@@ -289,6 +286,7 @@ public sealed class Launcher(AppPaths paths, ILauncherUi ui)
         files.Write(session, SessionStage.UserCopyCompleted);
 
         files.Write(session, SessionStage.GameStartRequested);
+        ui.Progress(LauncherStep.Game);
         log.Info("Запускаю SnowRunner.");
         game = StartGame(config);
         session.GameProcessId = game.Id;
@@ -296,6 +294,7 @@ public sealed class Launcher(AppPaths paths, ILauncherUi ui)
         game.WaitForExit();
         log.Ok("Игра завершилась.");
 
+        ui.Progress(LauncherStep.Save);
         files.Write(session, SessionStage.PlayedMoveStarted);
         files.MoveSharedToPlayed(session);
         files.Write(session, SessionStage.PlayedMoved);

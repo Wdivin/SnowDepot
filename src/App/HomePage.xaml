@@ -1,0 +1,41 @@
+<UserControl x:Class="SnowDepot.App.HomePage"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+  <ScrollViewer VerticalScrollBarVisibility="Auto" Focusable="False">
+    <StackPanel Margin="24,20,24,24" MaxWidth="760">
+      <TextBlock Text="SnowRunner" Style="{DynamicResource PageTitle}" />
+
+      <Border x:Name="NoticeCard" Style="{DynamicResource Card}" Visibility="Collapsed">
+        <StackPanel>
+          <TextBlock x:Name="NoticeTitle" Style="{DynamicResource CardTitle}" />
+          <TextBlock x:Name="NoticeText" Style="{DynamicResource Text}" />
+          <WrapPanel x:Name="NoticeButtons" Margin="0,12,0,0" />
+        </StackPanel>
+      </Border>
+
+      <Border x:Name="SaveCard" Style="{DynamicResource Card}" Visibility="Collapsed">
+        <StackPanel>
+          <TextBlock Text="Твои сейвы" Style="{DynamicResource CardTitle}" />
+          <TextBlock x:Name="SavePlace" Style="{DynamicResource Text}" FontSize="20" />
+          <TextBlock x:Name="SaveProgress" Style="{DynamicResource Text}" Margin="0,2,0,0" />
+          <TextBlock x:Name="SaveOrigin" Style="{DynamicResource Secondary}" Margin="0,8,0,0" />
+          <DockPanel Margin="0,12,0,0">
+            <Button x:Name="RefreshButton" DockPanel.Dock="Right" Content="Обновить" Click="OnRefresh" />
+            <TextBlock x:Name="ServerText" Style="{DynamicResource Text}" VerticalAlignment="Center" />
+          </DockPanel>
+        </StackPanel>
+      </Border>
+
+      <Border x:Name="ProgressCard" Style="{DynamicResource Card}" Visibility="Collapsed">
+        <StackPanel>
+          <TextBlock x:Name="ProgressTitle" Style="{DynamicResource CardTitle}" AutomationProperties.LiveSetting="Polite" />
+          <TextBlock x:Name="ProgressText" Style="{DynamicResource Secondary}" />
+          <ProgressBar x:Name="ProgressLine" IsIndeterminate="True" Margin="0,12,0,0" AutomationProperties.Name="Ход работы" />
+        </StackPanel>
+      </Border>
+
+      <Button x:Name="PlayButton" Content="Играть" Click="OnPlay" Style="{DynamicResource AccentButtonStyle}"
+              FontSize="18" MinWidth="220" Padding="28,12" HorizontalAlignment="Left" Margin="0,8,0,0" Visibility="Collapsed" />
+    </StackPanel>
+  </ScrollViewer>
+</UserControl>

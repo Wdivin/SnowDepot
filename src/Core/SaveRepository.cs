@@ -118,28 +118,38 @@ sealed partial class SaveRepository
     }
 
     /// <summary>Синхронизация перед игрой или импортом. Без связи возвращает <see cref="SyncResult.Offline"/>.</summary>
-    public SyncResult Sync(bool askOffline)
+    /// <param name="beforeGame">true — игрока можно спросить, действуют правила из настроек.</param>
+    public SyncResult Sync(bool beforeGame)
     {
+        ui.Progress(LauncherStep.Sync);
         try
         {
-            var result = SyncWithServer();
+            var result = SyncWithServer(beforeGame);
             ClearOfflineMark();
             return result;
         }
         catch (GitException ex) when (ex.RemoteUnavailable) { /* Решение об игре офлайн ниже. */ }
 
         log.Warn("Не удалось связаться с сервером.");
-        if (askOffline)
+        if (beforeGame)
         {
-            if (!ui.AskPlayOffline(CommitDate("HEAD")))
-                throw new LauncherException("Запуск отменён: нет связи с сервером.");
+            var play = config.Offline switch
+            {
+                OfflinePolicy.Play => true,
+                OfflinePolicy.Cancel => false,
+                _ => ui.AskPlayOffline(Describe("HEAD")),
+            };
+            if (!play)
+                throw config.Offline == OfflinePolicy.Cancel
+                    ? new LauncherException("Нет связи с сервером, а играть офлайн запрещено в настройках.")
+                    : new LaunchCanceledException("Запуск отменён: нет связи с сервером.");
             log.Info("Выбрана игра офлайн.");
         }
         UpdateOfflineMark();
         return SyncResult.Offline;
     }
 
-    SyncResult SyncWithServer()
+    SyncResult SyncWithServer(bool beforeGame)
     {
         git.RunNetwork("fetch", "--progress", "--no-auto-maintenance", "--prune", config.Remote, $"+{RemoteBranch}:{RemoteRef}");
         RequireBranch();
@@ -165,6 +175,9 @@ sealed partial class SaveRepository
         var changed = Tree("HEAD") != Tree(RemoteRef);
         if (ahead == 0)
         {
+            if (changed && beforeGame && config.NewerServer == NewerServerPolicy.Ask &&
+                !ui.AskAcceptServer(Describe(server), Describe(local)))
+                throw new LaunchCanceledException("Запуск отменён: сейвы с сервера не приняты.");
             log.Warn($"На сервере есть более новые сейвы (снимков: {behind}), локальные будут заменены.");
             if (changed) RemoteAccepted?.Invoke();
             ResetTo(server);
@@ -188,9 +201,7 @@ sealed partial class SaveRepository
     SyncResult ResolveConflict(string local, string server)
     {
         log.Warn("Есть офлайн-сейвы, но на сервере появились другие.");
-        var choice = ui.AskConflict(
-            new SnapshotInfo(server, CommitDate(server), git.Run("log", "-1", "--format=%s", server)),
-            new SnapshotInfo(local, CommitDate(local), config.ComputerName));
+        var choice = ui.AskConflict(Describe(server), Describe(local));
 
         // Невыбранный вариант уходит в резервную ветку раньше, чем что-либо заменяется.
         if (choice == ConflictChoice.Server)
@@ -226,6 +237,40 @@ sealed partial class SaveRepository
         git.Run("clean", "-fdx");
     }
 
+    /// <summary>Дата, компьютер и содержимое снимка для показа игроку.</summary>
+    public SnapshotInfo Describe(string commit)
+    {
+        var message = git.Run("log", "-1", "--format=%s", commit);
+        var computer = CommitLabels().Match(message);
+        SaveSummary? summary = null;
+        foreach (var file in git.Run("ls-tree", "--name-only", "-z", commit, "remote/").Split('\0'))
+        {
+            if (!SaveSummary.IsSaveSlot(Path.GetFileName(file))) continue;
+            summary = SaveSummary.Newest(summary, SaveSummary.TryParse(git.TryRun("show", $"{commit}:{file}")));
+        }
+        return new SnapshotInfo(git.Run("rev-parse", commit), CommitDate(commit),
+            computer.Success ? computer.Groups[1].Value : message, summary);
+    }
+
+    /// <summary>Сравнивает личный репозиторий с сервером, ничего не загружая.</summary>
+    public ServerState CompareWithServer()
+    {
+        string server;
+        try
+        {
+            server = git.RunNetwork("ls-remote", "--exit-code", "--heads", config.Remote, RemoteBranch).Split('\t')[0];
+        }
+        catch (GitException) { return ServerState.Unavailable; }
+        if (server == git.Run("rev-parse", "HEAD")) return ServerState.Synchronized;
+        return git.TryRun("merge-base", "--is-ancestor", server, "HEAD") is null ? ServerState.NewerOnServer : ServerState.Unsent;
+    }
+
+    /// <summary>Есть ли сейвы, которых ещё нет на сервере.</summary>
+    public bool HasUnsentWork() => HasOfflineMark() || git.Run("status", "--porcelain").Length > 0 ||
+        git.Run("rev-list", "--count", "HEAD", "--not", $"--remotes={config.Remote}") != "0";
+
+    public string ServerAddress() => git.Run("remote", "get-url", config.Remote);
+
     string Tree(string commit) => git.Run("rev-parse", $"{commit}^{{tree}}");
 
     string CommitDate(string commit, string format = "%d.%m.%Y %H:%M") =>
@@ -251,6 +296,7 @@ sealed partial class SaveRepository
     /// <summary>Записывает сыгранные сейвы новым снимком и отправляет их.</summary>
     public void Save(string source, bool offlineSession, string suffix = "")
     {
+        ui.Progress(LauncherStep.Save);
         files.Mirror(source, Saves);
         var changed = git.Run("status", "--porcelain").Length > 0;
         if (changed)
@@ -269,7 +315,7 @@ sealed partial class SaveRepository
             // Состояние сервера при запуске игры было неизвестно, нужна полная синхронизация.
             UpdateOfflineMark();
             if (!HasOfflineMark()) return;
-            if (Sync(askOffline: false) == SyncResult.Offline)
+            if (Sync(beforeGame: false) == SyncResult.Offline)
             {
                 log.Ok("Сейвы сохранены локально и будут отправлены при следующем запуске с интернетом.");
                 return;
@@ -278,6 +324,7 @@ sealed partial class SaveRepository
         else
         {
             if (!changed) return;
+            ui.Progress(LauncherStep.Upload);
             try
             {
                 git.RunNetwork("push", "--progress", config.Remote, $"{RemoteBranch}:{RemoteBranch}");
@@ -318,6 +365,7 @@ sealed partial class SaveRepository
         if (git.Run("status", "--porcelain").Length > 0)
             throw new LauncherException("Сжатие отменено: в репозитории есть незаписанные изменения.");
 
+        ui.Progress(LauncherStep.Compact);
         var kept = git.Run("rev-list", $"--max-count={config.MinSnapshots}", "--reverse", "HEAD")
             .Split('\n').Select(x => x.Trim()).Where(x => Sha().IsMatch(x)).ToArray();
         if (kept.Length != config.MinSnapshots)
@@ -327,7 +375,10 @@ sealed partial class SaveRepository
         for (var i = 0; i < kept.Length; i++)
         {
             string[] link = parent is null ? [] : ["-p", parent];
-            parent = git.Run(["commit-tree", Tree(kept[i]), "-m", $"Save snapshot {i + 1} of {kept.Length}", .. link]);
+            // Дата и подпись снимка остаются прежними: по ним игрок узнаёт свои сейвы.
+            var date = git.Run("log", "-1", "--format=%cI", kept[i]);
+            var times = new Dictionary<string, string> { ["GIT_AUTHOR_DATE"] = date, ["GIT_COMMITTER_DATE"] = date };
+            parent = git.RunWith(times, ["commit-tree", Tree(kept[i]), "-m", git.Run("log", "-1", "--format=%s", kept[i]), .. link]);
         }
 
         var temporary = $"refs/srunner/compact/{Guid.NewGuid():N}";
@@ -348,7 +399,8 @@ sealed partial class SaveRepository
         log.Info($"Очистка Git началась, не закрывай приложение. Размер .git: {FileTree.FormatBytes(before)}.");
         var watch = Stopwatch.StartNew();
         git.Run("reflog", "expire", "--expire=now", "--all");
-        git.Run("gc", "--quiet", "--prune=now", "--aggressive");
+        string[] thorough = config.Cleanup == CleanupMode.Full ? ["--aggressive"] : [];
+        git.Run(["gc", "--quiet", "--prune=now", .. thorough]);
         log.Info($"Очистка завершена за {watch.Elapsed.TotalSeconds:0.0} сек.: " +
             $"{FileTree.FormatBytes(before)} -> {FileTree.FormatBytes(FileTree.Size(GitFolder))}.");
         log.Ok($"История сокращена, снимков: {config.MinSnapshots}.");
@@ -356,6 +408,10 @@ sealed partial class SaveRepository
 
     [GeneratedRegex("^([0-9a-f]{40}|[0-9a-f]{64})$")]
     private static partial Regex Sha();
+
+    /// <summary>Подпись вида «сообщение [компьютер] [пользователь] [время]», общая со скриптом.</summary>
+    [GeneratedRegex(@"\[([^\]]+)\] \[[^\]]*\] \[\d{4}-\d\d-\d\d_[\d-]+\]")]
+    private static partial Regex CommitLabels();
 
     [GeneratedRegex("[^A-Za-z0-9_-]")]
     private static partial Regex UnsafeName();

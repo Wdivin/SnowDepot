@@ -14,6 +14,10 @@ sealed class GitClient(string repository, string remote, TimeSpan networkTimeout
     /// <summary>Локальная команда. Возвращает стандартный вывод без пробелов по краям.</summary>
     public string Run(params string[] arguments) => Execute(arguments, null);
 
+    /// <summary>Локальная команда с дополнительными переменными среды.</summary>
+    public string RunWith(IReadOnlyDictionary<string, string> environment, params string[] arguments) =>
+        Execute(arguments, null, environment);
+
     public string? TryRun(params string[] arguments)
     {
         try { return Run(arguments); }
@@ -36,6 +40,9 @@ sealed class GitClient(string repository, string remote, TimeSpan networkTimeout
         }
     }
 
+    /// <summary>Сетевая команда без отдельной проверки доступности: репозитория ещё нет.</summary>
+    public string RunNetworkDirect(params string[] arguments) => Execute(arguments, networkTimeout);
+
     bool IsRemoteReachable()
     {
         try
@@ -46,7 +53,7 @@ sealed class GitClient(string repository, string remote, TimeSpan networkTimeout
         catch (GitException) { return false; }
     }
 
-    string Execute(string[] arguments, TimeSpan? idle)
+    string Execute(string[] arguments, TimeSpan? idle, IReadOnlyDictionary<string, string>? environment = null)
     {
         log.Write(LogLevel.Command, $"git -C \"{Repository}\" {string.Join(' ', arguments)}");
         // Фоновая уборка Git пересеклась бы с нашей и держала бы вывод открытым.
@@ -57,6 +64,7 @@ sealed class GitClient(string repository, string remote, TimeSpan networkTimeout
             {
                 start.Environment["GIT_TERMINAL_PROMPT"] = "0";
                 foreach (var name in InheritedState) start.Environment.Remove(name);
+                foreach (var (name, value) in environment ?? new Dictionary<string, string>()) start.Environment[name] = value;
             });
         if (result.TimedOut)
         {

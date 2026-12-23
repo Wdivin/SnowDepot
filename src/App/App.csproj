@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <UseWPF>true</UseWPF>
+    <AssemblyName>SnowDepot</AssemblyName>
+    <RootNamespace>SnowDepot.App</RootNamespace>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>SnowDepot.ico</ApplicationIcon>
+    <Product>SnowDepot</Product>
+    <AssemblyTitle>SnowDepot</AssemblyTitle>
+    <!-- Оформление Fluent в WPF помечено как предварительное. -->
+    <NoWarn>$(NoWarn);WPF0001</NoWarn>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="../Core/Core.csproj" />
+    <Resource Include="SnowDepot.ico" />
+    <InternalsVisibleTo Include="SnowDepot.UiTests" />
+  </ItemGroup>
+</Project>

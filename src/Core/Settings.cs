@@ -1,5 +1,6 @@
 using System.Text.Encodings.Web;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Text.RegularExpressions;
 
 namespace SnowDepot;
@@ -15,6 +16,7 @@ public sealed class Settings
     public GitSettings Git { get; set; } = new();
     public HistorySettings History { get; set; } = new();
     public LogSettings Logs { get; set; } = new();
+    public AppSettings App { get; set; } = new();
 
     internal static readonly JsonSerializerOptions Json = new()
     {
@@ -23,6 +25,7 @@ public sealed class Settings
         ReadCommentHandling = JsonCommentHandling.Skip,
         AllowTrailingCommas = true,
         Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping,
+        Converters = { new JsonStringEnumConverter(null, allowIntegerValues: false) },
     };
 
     public static Settings Load(string path)
@@ -39,7 +42,7 @@ public sealed class Settings
             throw new LauncherException($"Не удалось прочитать настройки '{path}': {ex.Message}", ex);
         }
         if (settings is null || settings.Folders is null || settings.Game is null || settings.Git is null ||
-            settings.History is null || settings.Logs is null)
+            settings.History is null || settings.Logs is null || settings.App is null)
             throw new LauncherException($"В настройках '{path}' пропущен обязательный раздел.");
         if (settings.SchemaVersion is < 1 or > CurrentSchema)
             throw new LauncherException($"Настройки '{path}' созданы другой версией приложения (схема {settings.SchemaVersion}).");
@@ -77,6 +80,31 @@ public sealed class GitSettings
 
     /// <summary>Сколько секунд ждать, если сетевая команда Git ничего не передаёт.</summary>
     public int NetworkTimeoutSeconds { get; set; } = 60;
+
+    public OfflinePolicy Offline { get; set; } = OfflinePolicy.Ask;
+    public NewerServerPolicy NewerServer { get; set; } = NewerServerPolicy.Replace;
+}
+
+/// <summary>Что делать перед игрой, если сервер недоступен.</summary>
+public enum OfflinePolicy { Ask, Play, Cancel }
+
+/// <summary>Что делать перед игрой, если на сервере более новые сейвы.</summary>
+public enum NewerServerPolicy { Replace, Ask }
+
+/// <summary>Полная очистка освобождает больше места, быстрая занимает меньше времени.</summary>
+public enum CleanupMode { Full, Quick }
+
+public enum AppTheme { System, Light, Dark }
+
+public enum UpdateChannel { Stable, Preview, Off }
+
+public sealed class AppSettings
+{
+    public AppTheme Theme { get; set; } = AppTheme.System;
+    public UpdateChannel Updates { get; set; } = UpdateChannel.Stable;
+
+    /// <summary>Скачивать найденное обновление сразу. Установка всегда ждёт выхода или перезапуска.</summary>
+    public bool DownloadUpdates { get; set; } = true;
 }
 
 public sealed class HistorySettings
@@ -84,6 +112,7 @@ public sealed class HistorySettings
     public bool Compact { get; set; } = true;
     public int MinSnapshots { get; set; } = 2;
     public int MaxSnapshots { get; set; } = 10;
+    public CleanupMode Cleanup { get; set; } = CleanupMode.Full;
 }
 
 public sealed class LogSettings
@@ -108,6 +137,9 @@ public sealed partial record LauncherConfig
     public required string CommitMessage { get; init; }
     public required string ComputerName { get; init; }
     public required TimeSpan NetworkTimeout { get; init; }
+    public required OfflinePolicy Offline { get; init; }
+    public required NewerServerPolicy NewerServer { get; init; }
+    public required CleanupMode Cleanup { get; init; }
     public required bool Compact { get; init; }
     public required int MinSnapshots { get; init; }
     public required int MaxSnapshots { get; init; }
@@ -119,35 +151,38 @@ public sealed partial record LauncherConfig
     public static LauncherConfig Resolve(Settings settings, AppPaths paths)
     {
         var history = settings.History;
-        InRange(history.MinSnapshots, 1, int.MaxValue, "MinSnapshots");
-        InRange(history.MaxSnapshots, 1, int.MaxValue, "MaxSnapshots");
+        InRange(history.MinSnapshots, 1, int.MaxValue, "Наименьшее число снимков");
+        InRange(history.MaxSnapshots, 1, int.MaxValue, "Наибольшее число снимков");
         if (history.MaxSnapshots <= history.MinSnapshots)
-            throw new LauncherException("MaxSnapshots должен быть больше MinSnapshots.");
-        InRange(settings.Logs.Retention, 1, 1000, "Logs.Retention");
-        InRange(settings.Git.NetworkTimeoutSeconds, 10, 600, "NetworkTimeoutSeconds");
+            throw new LauncherException("Наибольшее число снимков должно быть больше наименьшего.");
+        InRange(settings.Logs.Retention, 1, 1000, "Число хранимых логов");
+        InRange(settings.Git.NetworkTimeoutSeconds, 10, 600, "Время ожидания сервера в секундах");
 
-        var remote = NotEmpty(settings.Git.Remote, "Git.Remote");
+        var remote = NotEmpty(settings.Git.Remote, "имя сервера в Git");
         if (!RemoteName().IsMatch(remote))
-            throw new LauncherException($"Недопустимое имя remote: '{remote}'.");
+            throw new LauncherException($"Недопустимое имя сервера в Git: '{remote}'.");
 
-        var exe = Folder(settings.Folders.GameExe, "", "GameExe");
+        var exe = Folder(settings.Folders.GameExe, "", "файла игры");
         return new LauncherConfig
         {
             GameExe = exe,
             GameWorkingDirectory = Folder(settings.Folders.GameWorkingDirectory,
-                exe.Length == 0 ? "" : Path.GetDirectoryName(exe) ?? "", "GameWorkingDirectory"),
+                exe.Length == 0 ? "" : Path.GetDirectoryName(exe) ?? "", "рабочей папки игры"),
             GameArguments = settings.Game.Arguments?.Trim() ?? "",
-            SharedSaves = Folder(settings.Folders.SharedSaves, paths.DefaultSharedSaves, "SharedSaves"),
-            Repository = Folder(settings.Folders.Repository, paths.DefaultRepository, "Repository"),
-            Backups = Folder(settings.Folders.Backups, paths.DefaultBackups, "Backups"),
-            Logs = Folder(settings.Folders.Logs, paths.DefaultLogs, "Logs"),
+            SharedSaves = Folder(settings.Folders.SharedSaves, paths.DefaultSharedSaves, "папки сейвов игры"),
+            Repository = Folder(settings.Folders.Repository, paths.DefaultRepository, "личного репозитория"),
+            Backups = Folder(settings.Folders.Backups, paths.DefaultBackups, "локальных копий"),
+            Logs = Folder(settings.Folders.Logs, paths.DefaultLogs, "логов"),
             Remote = remote,
-            Branch = NotEmpty(settings.Git.Branch, "Git.Branch"),
+            Branch = NotEmpty(settings.Git.Branch, "ветка"),
             UserName = Trimmed(settings.Git.UserName),
             UserEmail = Trimmed(settings.Git.UserEmail),
-            CommitMessage = NotEmpty(settings.Git.CommitMessage, "Git.CommitMessage"),
+            CommitMessage = NotEmpty(settings.Git.CommitMessage, "подпись снимков"),
             ComputerName = Trimmed(settings.Git.ComputerName) ?? Environment.MachineName,
             NetworkTimeout = TimeSpan.FromSeconds(settings.Git.NetworkTimeoutSeconds),
+            Offline = settings.Git.Offline,
+            NewerServer = settings.Git.NewerServer,
+            Cleanup = history.Cleanup,
             Compact = history.Compact,
             MinSnapshots = history.MinSnapshots,
             MaxSnapshots = history.MaxSnapshots,
@@ -172,7 +207,7 @@ public sealed partial record LauncherConfig
     }
 
     static string NotEmpty(string? value, string name) => Trimmed(value)
-        ?? throw new LauncherException($"{name} не должен быть пустым.");
+        ?? throw new LauncherException($"Не заполнено: {name}.");
 
     static string? Trimmed(string? value) => string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 
@@ -180,8 +215,8 @@ public sealed partial record LauncherConfig
     {
         if (value < min || value > max)
             throw new LauncherException(max == int.MaxValue
-                ? $"{name} должен быть не меньше {min}."
-                : $"{name} должен быть от {min} до {max}.");
+                ? $"{name}: укажи не меньше {min}."
+                : $"{name}: укажи от {min} до {max}.");
     }
 
     [GeneratedRegex(@"^[A-Za-z0-9_][A-Za-z0-9._/-]*$")]

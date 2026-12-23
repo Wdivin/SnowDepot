@@ -11,6 +11,8 @@ public sealed class InstallationTests : IDisposable
     readonly string root = Path.Combine(Path.GetTempPath(), "SnowDepot-tests-" + Guid.NewGuid().ToString("N") + " я & 100% ^x");
     readonly InstallLocations where;
 
+    static string Current => typeof(Settings).Assembly.GetName().Version!.ToString(3);
+
     public InstallationTests() => where = new InstallLocations(Path.Combine(root, "Программы"), Path.Combine(root, "Пуск"),
         Path.Combine(root, "Стол"), @"Software\SnowDepot-tests-" + Guid.NewGuid().ToString("N"));
 
@@ -29,7 +31,7 @@ public sealed class InstallationTests : IDisposable
         using (var key = Registry.CurrentUser.OpenSubKey(where.RegistryKey)!)
         {
             Assert.Equal($"\"{Installed}\" --uninstall", key.GetValue("UninstallString"));
-            Assert.Equal("0.3.0", key.GetValue("DisplayVersion"));
+            Assert.Equal(Current, key.GetValue("DisplayVersion"));
         }
 
         var foreign = Path.Combine(where.Folder, "чужое.txt");
@@ -60,9 +62,9 @@ public sealed class InstallationTests : IDisposable
         var fresh = new Installation(where, NewExe);
         Assert.True(fresh.InstalledIsOlder);
         fresh.Install(desktopShortcut: false);
-        Assert.Equal(new Version(0, 3, 0, 0), fresh.InstalledVersion);
+        Assert.Equal(Version.Parse(Current + ".0"), fresh.InstalledVersion);
         old.Install(desktopShortcut: false);
-        Assert.Equal(new Version(0, 3, 0, 0), old.InstalledVersion);
+        Assert.Equal(Version.Parse(Current + ".0"), old.InstalledVersion);
         Assert.Single(Directory.GetFiles(where.Folder));
     }
 
@@ -73,7 +75,7 @@ public sealed class InstallationTests : IDisposable
         using (var key = Registry.CurrentUser.OpenSubKey(where.RegistryKey, writable: true)!) key.SetValue("DisplayVersion", "0.0.1");
         new Installation(where, Installed).RefreshRegistration();
         using var after = Registry.CurrentUser.OpenSubKey(where.RegistryKey)!;
-        Assert.Equal("0.3.0", after.GetValue("DisplayVersion"));
+        Assert.Equal(Current, after.GetValue("DisplayVersion"));
     }
 
     [Fact]

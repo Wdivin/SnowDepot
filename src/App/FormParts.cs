@@ -38,7 +38,7 @@ static class FormParts
         Grid.SetColumn(right, 1);
         card.Children.Add(new Grid
         {
-            Margin = new Thickness(0, 6, 0, 6),
+            Margin = new Thickness(0, 4, 0, 4),
             ColumnDefinitions = { new ColumnDefinition { Width = new GridLength(LabelWidth) }, new ColumnDefinition() },
             Children = { label, right },
         });

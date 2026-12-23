@@ -32,6 +32,9 @@ public sealed partial class UpdateService(AppPaths paths, string installedExe, V
     /// <summary>Скачанное и проверенное обновление, готовое к установке.</summary>
     public AvailableUpdate? Ready => staged;
 
+    /// <summary>Страница выпуска с описанием изменений.</summary>
+    public static string PageOf(string version) => $"{Releases}tag/v{version}";
+
     public static string Display(Version v) => v.ToString(3) + (v.Revision > 0 ? $"-rc.{v.Revision}" : "");
 
     /// <summary>Четвёртое число — номер тестовой сборки. Ноль означает готовый выпуск, он новее всех своих тестовых.</summary>

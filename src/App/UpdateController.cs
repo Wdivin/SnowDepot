@@ -15,6 +15,10 @@ sealed class UpdateController(UpdateService? service)
     public string Text { get; private set; } = "";
     public bool Supported => service is not null;
     public string? Version => found?.Display;
+    public DownloadProgress Progress { get; private set; }
+
+    /// <summary>Причина последней неудачи.</summary>
+    public string? Problem { get; private set; }
 
     /// <summary>Из папки разработки обновлять нечего: рядом с программой лежат её отдельные библиотеки.</summary>
     internal static bool IsDevelopment => File.Exists(Path.Combine(Path.GetDirectoryName(Environment.ProcessPath!)!, "SnowDepot.dll"));
@@ -34,6 +38,7 @@ sealed class UpdateController(UpdateService? service)
         var source = running = new CancellationTokenSource();
         try
         {
+            found = null;
             Set(UpdateState.Checking, "Проверяю обновления…");
             found = await Task.Run(() => service.Find(channel, source.Token));
             if (found is null)
@@ -50,6 +55,7 @@ sealed class UpdateController(UpdateService? service)
         }
         catch (Exception ex)
         {
+            Problem = ex.Message;
             Set(UpdateState.Failed, $"Не удалось проверить обновления: {ex.Message}");
             return;
         }
@@ -63,10 +69,13 @@ sealed class UpdateController(UpdateService? service)
         var source = running = new CancellationTokenSource();
         try
         {
+            Progress = default;
             Set(UpdateState.Downloading, "Загрузка…");
             var progress = new Progress<DownloadProgress>(x =>
             {
-                if (State == UpdateState.Downloading) Set(State, $"Загрузка {x.Amount}");
+                if (State != UpdateState.Downloading) return;
+                Progress = x;
+                Set(State, $"Загрузка {x.Amount}");
             });
             await Task.Run(() => service.Download(found, progress, source.Token));
             Set(UpdateState.Ready, $"Версия {found.Display} готова к установке.");
@@ -77,6 +86,7 @@ sealed class UpdateController(UpdateService? service)
         }
         catch (Exception ex)
         {
+            Problem = ex.Message;
             Set(UpdateState.Failed, $"Не удалось скачать обновление: {ex.Message}");
         }
         finally { Release(source); }

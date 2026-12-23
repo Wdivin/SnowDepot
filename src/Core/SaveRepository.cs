@@ -11,6 +11,12 @@ sealed partial class SaveRepository
     /// <summary>Отмечает локальные коммиты, сделанные без связи и ещё не отправленные. Общая со скриптом.</summary>
     const string OfflineRef = "refs/srunner/offline";
 
+    /// <summary>Ветки с вариантами, которые не выбрали при конфликте.</summary>
+    const string VariantPrefix = "backup/";
+
+    /// <summary>Пометка снимка, сделанного возвратом к прежним сейвам.</summary>
+    const string RestoreSuffix = "[restore]";
+
     readonly LauncherConfig config;
     readonly LogWriter log;
     readonly ILauncherUi ui;
@@ -28,6 +34,7 @@ sealed partial class SaveRepository
 
     public string Root => config.Repository;
     public string Saves => Path.Combine(Root, "remote");
+    public string Copies => config.Backups;
     string GitFolder => Path.Combine(Root, ".git");
     string RemoteRef => $"refs/remotes/{config.Remote}/{config.Branch}";
     string RemoteBranch => $"refs/heads/{config.Branch}";
@@ -151,7 +158,8 @@ sealed partial class SaveRepository
 
     SyncResult SyncWithServer(bool beforeGame)
     {
-        git.RunNetwork("fetch", "--progress", "--no-auto-maintenance", "--prune", config.Remote, $"+{RemoteBranch}:{RemoteRef}");
+        git.RunNetwork("fetch", "--progress", "--no-auto-maintenance", "--prune", config.Remote,
+            $"+{RemoteBranch}:{RemoteRef}", $"+refs/heads/{VariantPrefix}*:{VariantRef(config.Remote, VariantPrefix)}*");
         RequireBranch();
         var local = git.Run("rev-parse", "HEAD");
         var server = git.Run("rev-parse", RemoteRef);
@@ -230,15 +238,16 @@ sealed partial class SaveRepository
     void Backup(string commit, string owner)
     {
         // Имя зависит только от коммита, поэтому повтор после сбоя отправит ту же ветку.
-        var name = $"backup/{UnsafeName().Replace(owner, "_")}-{CommitDate(commit, "%Y-%m-%d_%H-%M")}-{commit[..7]}";
+        var name = $"{VariantPrefix}{UnsafeName().Replace(owner, "_")}-{CommitDate(commit, "%Y-%m-%d_%H-%M")}-{commit[..7]}";
         git.RunNetwork("push", "--progress", config.Remote, $"{commit}:refs/heads/{name}");
+        git.Run("update-ref", VariantRef(config.Remote, name), commit);
         log.Ok($"Второй вариант сохранён в ветке {name}.");
     }
 
     void ResetTo(string commit)
     {
         if (git.Run("status", "--porcelain", "--ignored").Length > 0)
-            log.Warn("Несохранённые изменения в личном репозитории будут заменены вариантом с сервера.");
+            log.Warn("Несохранённые изменения в личном репозитории будут заменены.");
         git.Run("reset", "--hard", commit);
         git.Run("clean", "-fdx");
     }
@@ -246,17 +255,104 @@ sealed partial class SaveRepository
     /// <summary>Дата, компьютер и содержимое снимка для показа игроку.</summary>
     public SnapshotInfo Describe(string commit)
     {
-        var message = git.Run("log", "-1", "--format=%s", commit);
-        var computer = CommitLabels().Match(message);
+        return new SnapshotInfo(git.Run("rev-parse", commit), CommitDate(commit),
+            Origin(git.Run("log", "-1", "--format=%s", commit)), ReadSummary(commit));
+    }
+
+    public SaveSummary? ReadSummary(string commit)
+    {
         SaveSummary? summary = null;
         foreach (var file in git.Run("ls-tree", "--name-only", "-z", commit, "remote/").Split('\0'))
         {
             if (!SaveSummary.IsSaveSlot(Path.GetFileName(file))) continue;
             summary = SaveSummary.Newest(summary, SaveSummary.TryParse(git.TryRun("show", $"{commit}:{file}")));
         }
-        return new SnapshotInfo(git.Run("rev-parse", commit), CommitDate(commit),
-            computer.Success ? computer.Groups[1].Value : message, summary);
+        return summary;
     }
+
+    /// <summary>Компьютер из подписи снимка. Чужая подпись показывается целиком.</summary>
+    static string Origin(string message)
+    {
+        var computer = CommitLabels().Match(message);
+        var origin = computer.Success ? computer.Groups[1].Value : message;
+        return message.EndsWith(RestoreSuffix, StringComparison.Ordinal) ? origin + ", возврат к прежним сейвам" : origin;
+    }
+
+    public static string VariantRef(string remote, string name) => $"refs/remotes/{remote}/{name}";
+
+    /// <summary>Снимки от новых к старым и отложенные варианты, известные с последней сверки.</summary>
+    public IReadOnlyList<HistoryItem> History()
+    {
+        const string format = "%H%x1f%cd%x1f%s";
+        const string date = "--date=format:%d.%m.%Y %H:%M";
+        var items = new List<HistoryItem>();
+        foreach (var line in Lines(git.Run("log", date, "--format=" + format, "HEAD")))
+        {
+            var parts = line.Split('\x1f', 3);
+            items.Add(new(HistoryKind.Snapshot, parts[0], parts[1], Origin(parts[2]), items.Count == 0));
+        }
+        var root = VariantRef(config.Remote, "");
+        foreach (var name in Lines(git.Run("for-each-ref", "--sort=-committerdate", "--format=%(refname)", root + VariantPrefix)))
+        {
+            var parts = git.Run("log", "-1", date, "--format=" + format, name).Split('\x1f', 3);
+            items.Add(new(HistoryKind.Variant, name[root.Length..], parts[1], Origin(parts[2]), false));
+        }
+        return items;
+    }
+
+    static IEnumerable<string> Lines(string text) => text.Split('\n').Select(x => x.TrimEnd('\r')).Where(x => x.Length > 0);
+
+    public void DeleteVariant(string name)
+    {
+        if (!name.StartsWith(VariantPrefix, StringComparison.Ordinal)) throw new InvalidOperationException(name);
+        try { git.RunNetwork("push", config.Remote, "--delete", "refs/heads/" + name); }
+        catch (GitException ex) when (ex.RemoteUnavailable) { throw new LauncherException("Нет связи с сервером, вариант не удалён.", ex); }
+        // Ветку могли уже удалить с другого компьютера. Тогда устарела только местная запись о ней.
+        catch (GitException) when (git.RunNetwork("ls-remote", "--heads", config.Remote, "refs/heads/" + name).Length == 0) { }
+        git.TryRun("update-ref", "-d", VariantRef(config.Remote, name));
+    }
+
+    /// <summary>
+    /// Возвращает содержимое снимка новым снимком поверх истории: текущие сейвы остаются в ней,
+    /// а другой компьютер получит возврат как обычные новые сейвы.
+    /// </summary>
+    /// <returns>true, если снимок уже на сервере.</returns>
+    public bool Restore(string commit, bool offline) => RestoreTree(Tree(commit), offline);
+
+    /// <summary>То же для папки с сейвами. Рабочие файлы не меняются, пока снимок не готов целиком.</summary>
+    public bool RestoreFolder(string saves, bool offline)
+    {
+        var root = Path.GetDirectoryName(saves)!;
+        var temporary = new Dictionary<string, string> { ["GIT_INDEX_FILE"] = Path.Combine(root, "index"), ["GIT_WORK_TREE"] = root };
+        git.RunWith(temporary, "read-tree", "HEAD");
+        git.RunWith(temporary, "add", "-A", "-f", "--", Path.GetFileName(saves));
+        return RestoreTree(git.RunWith(temporary, "write-tree"), offline);
+    }
+
+    bool RestoreTree(string tree, bool offline)
+    {
+        if (git.Run("ls-tree", "--name-only", tree, "remote/").Length == 0) throw new LauncherException("В этом варианте нет сейвов.");
+        if (tree == Tree("HEAD")) throw new LauncherException("Эти сейвы и так текущие.");
+        var commit = git.Run("commit-tree", tree, "-p", "HEAD", "-m", CommitMessage(RestoreSuffix));
+        ResetTo(commit);
+        log.Ok("Выбранные сейвы возвращены.");
+        if (!offline)
+        {
+            ui.Progress(LauncherStep.Upload);
+            try
+            {
+                git.RunNetwork("push", "--progress", config.Remote, $"{RemoteBranch}:{RemoteBranch}");
+                return true;
+            }
+            catch (GitException ex) when (ex.RemoteUnavailable) { log.Warn("Связь пропала."); }
+        }
+        UpdateOfflineMark();
+        log.Info("Сейвы отправятся при следующем запуске с интернетом.");
+        return false;
+    }
+
+    /// <summary>Содержимое текущего снимка: меняется, только если изменились сами сейвы.</summary>
+    public string CurrentTree => Tree("HEAD");
 
     /// <summary>Сравнивает личный репозиторий с сервером, ничего не загружая.</summary>
     public ServerState CompareWithServer()

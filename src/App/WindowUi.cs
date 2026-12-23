@@ -38,7 +38,7 @@ sealed class WindowUi(Dispatcher dispatcher, Func<Window?> owner) : ILauncherUi
     int Ask(string title, string message, Func<UIElement> content, params string[] buttons) =>
         dispatcher.Invoke(() => AppDialog.Ask(owner(), title, message, content(), buttons));
 
-    static Func<UIElement> Pair(params (string Title, SnapshotInfo Info)[] items) => () =>
+    internal static Func<UIElement> Pair(params (string Title, SnapshotInfo Info)[] items) => () =>
     {
         var grid = new System.Windows.Controls.Primitives.UniformGrid { Rows = 1, Margin = new Thickness(0, 16, 0, 0) };
         foreach (var (title, info) in items)

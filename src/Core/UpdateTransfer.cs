@@ -6,7 +6,11 @@ namespace SnowDepot;
 
 public readonly record struct DownloadProgress(long Received, long? Total, int Retry = 0)
 {
-    public string Amount => Total is > 0 ? $"{Math.Min(100, Received * 100 / Total.Value)} %" : FileTree.FormatBytes(Received);
+    public int? Percent => Total is > 0 ? (int)Math.Min(100, Received * 100 / Total.Value) : null;
+    public string Amount => Percent is { } percent ? $"{percent} %" : FileTree.FormatBytes(Received);
+
+    /// <summary>Например, «43 % из 66,76 МБ».</summary>
+    public string Details => Total is > 0 ? $"{Amount} из {FileTree.FormatBytes(Total.Value)}" : Amount;
 }
 
 /// <summary>

@@ -5,7 +5,7 @@ public enum LogLevel { Info, Ok, Warn, Error, Critical, Command, Git, Detail }
 public enum ConflictChoice { Server, Offline }
 
 /// <summary>Крупные шаги для показа хода работы. Стадии сессии подробнее и записываются в манифест.</summary>
-public enum LauncherStep { Recover, Sync, Prepare, Game, Save, Upload, Compact }
+public enum LauncherStep { Recover, Copy, Sync, Restore, Prepare, Game, Save, Upload, Compact }
 
 /// <summary>Снимок сохранений: когда и где сделан и что внутри, если это удалось прочитать.</summary>
 public sealed record SnapshotInfo(string Commit, string Date, string Origin, SaveSummary? Summary);

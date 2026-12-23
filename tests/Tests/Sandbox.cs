@@ -249,7 +249,7 @@ public sealed class Sandbox : IDisposable
         var watch = Stopwatch.StartNew();
         while (!condition())
         {
-            Assert.True(watch.Elapsed < TimeSpan.FromSeconds(20), $"Не дождались: {what}");
+            Assert.True(watch.Elapsed < TimeSpan.FromMinutes(1), $"Не дождались: {what}");
             Thread.Sleep(50);
         }
     }

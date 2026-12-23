@@ -84,6 +84,48 @@ public sealed class Launcher(AppPaths paths, ILauncherUi ui)
         return LauncherResult.Success;
     });
 
+    /// <summary>После возврата: сейвы записаны, но ещё не отправлены.</summary>
+    public bool Unsent { get; private set; }
+
+    /// <summary>Делает выбранный вариант текущим. Игру не запускает.</summary>
+    public LauncherResult Restore(HistoryItem item) => Guarded("Возврат к сейвам", exclusive: true, (config, error) =>
+    {
+        if (config is null) throw error!;
+        if (Locate(config).Files.HasManifest)
+            throw new LauncherException("Есть незавершённая игра. Сначала заверши её или восстанови на главной.");
+        PathGuard.Check(config, paths).ThrowIfInvalid();
+        var repository = OpenRepository(config);
+        var copies = new SaveCopies(config.Backups, log);
+        ui.Progress(LauncherStep.Copy);
+        copies.Make(repository.Saves, CopyReason.Restore);
+
+        var before = repository.CurrentTree;
+        var offline = repository.Sync(beforeGame: false) == SyncResult.Offline;
+        if (repository.CurrentTree != before)
+            throw new LauncherException("На сервере были другие сейвы, теперь они загружены. Посмотри обновлённую историю и выбери ещё раз.");
+
+        ui.Progress(LauncherStep.Restore);
+        if (item.Kind == HistoryKind.Copy)
+        {
+            var folder = Path.Combine(paths.DataRoot, "restore-" + Guid.NewGuid().ToString("N")[..8]);
+            var saves = Path.Combine(folder, "remote");
+            try
+            {
+                copies.Extract(copies.Find(item.Id), saves);
+                Unsent = !repository.RestoreFolder(saves, offline);
+            }
+            finally { FileTree.Delete(folder); }
+        }
+        else
+        {
+            Unsent = !repository.Restore(item.Kind == HistoryKind.Variant
+                ? SaveRepository.VariantRef(config.Remote, item.Id)
+                : item.Id, offline);
+        }
+        if (config.Copies) copies.Trim(config.CopyCount, config.CopyDays);
+        return LauncherResult.Success;
+    });
+
     LauncherResult Guarded(string mode, bool exclusive, Func<LauncherConfig?, LauncherException?, LauncherResult> action)
     {
         LauncherConfig? config = null;
@@ -235,7 +277,11 @@ public sealed class Launcher(AppPaths paths, ILauncherUi ui)
         repository.ValidateFreeSpace(files!.Parent, repair.PlayedPath);
         files.Write(session, SessionStage.RepositorySyncStarted);
         if (session.PlayedSuperseded)
+        {
             log.Warn("На сервере есть более новые сейвы. Сыгранная копия прерванной сессии не импортируется.");
+            // Больше нигде сыгранного не останется.
+            new SaveCopies(repository.Copies, log).Make(repair.PlayedPath, CopyReason.Replaced);
+        }
         else
             repository.Save(repair.PlayedPath, session.Offline, "[recovery]");
         files.Write(session, SessionStage.RepositorySynced);
@@ -253,6 +299,14 @@ public sealed class Launcher(AppPaths paths, ILauncherUi ui)
     void PlayNewSession(LauncherConfig config, SaveRepository repository)
     {
         RequireGameStopped(config);
+        if (config.Copies)
+        {
+            // До сверки: она может заменить сейвы этого компьютера вариантом с сервера.
+            ui.Progress(LauncherStep.Copy);
+            var copies = new SaveCopies(config.Backups, log);
+            copies.Make(repository.Saves, CopyReason.Game);
+            copies.Trim(config.CopyCount, config.CopyDays);
+        }
         var offline = repository.Sync(beforeGame: true) == SyncResult.Offline;
         repository.ValidateSnapshot();
 

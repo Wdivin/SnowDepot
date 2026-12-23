@@ -56,6 +56,7 @@ public sealed partial class MainWindow : Window
         {
             "settings" => settings ??= new SettingsPage(host),
             "log" => log,
+            "history" => new HistoryPage(host),
             "setup" => new SetupPage(host),
             _ => home,
         };
@@ -81,14 +82,31 @@ public sealed partial class MainWindow : Window
     void ShowUpdate()
     {
         var updates = host.Updates;
-        // Сообщения «обновлений нет» и ошибки проверки видны в настройках и не отвлекают на главной.
-        UpdateBar.Visibility = !host.Busy && updates.State is UpdateState.Available or UpdateState.Downloading or UpdateState.Ready
-            ? Visibility.Visible
-            : Visibility.Collapsed;
-        UpdateText.Text = updates.Text;
-        UpdateButton.Content = updates.State == UpdateState.Ready ? "Перезапустить и обновить" : "Скачать";
-        UpdateButton.Visibility = updates.State == UpdateState.Downloading ? Visibility.Collapsed : Visibility.Visible;
+        // «Обновлений нет» и ошибки проверки видны в настройках и не отвлекают на главной.
+        var visible = !host.Busy && updates.Version is not null &&
+            updates.State is UpdateState.Available or UpdateState.Downloading or UpdateState.Ready or UpdateState.Failed;
+        UpdateBar.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        if (!visible) return;
+
+        var current = UpdateService.Display(App.CurrentVersion);
+        string button;
+        (UpdateIcon.Text, UpdateTitle.Text, UpdateText.Text, button) = updates.State switch
+        {
+            UpdateState.Downloading => ("\uE896", $"Скачиваю обновление {updates.Version}",
+                updates.Progress.Received == 0 ? "Играть можно и сейчас." : $"{updates.Progress.Details}. Играть можно и сейчас.", ""),
+            UpdateState.Ready => ("\uE73E", $"Обновление {updates.Version} скачано",
+                "Установится само, когда закроешь SnowDepot. Можно и сейчас, это несколько секунд.", "Обновить сейчас"),
+            UpdateState.Failed => ("\uE7BA", $"Обновление {updates.Version} не скачалось", updates.Problem ?? "", "Повторить"),
+            _ => ("\uE896", $"Найдено обновление {updates.Version}", $"У тебя версия {current}. Настройки и сейвы останутся на месте.", "Скачать"),
+        };
+        UpdateButton.Content = button;
+        UpdateButton.Visibility = button.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        UpdateProgress.Visibility = updates.State == UpdateState.Downloading ? Visibility.Visible : Visibility.Collapsed;
+        UpdateProgress.IsIndeterminate = updates.Progress.Percent is null;
+        UpdateProgress.Value = updates.Progress.Percent ?? 0;
     }
+
+    void OnUpdateNews(object sender, RoutedEventArgs e) => host.OpenUrl(UpdateService.PageOf(host.Updates.Version!));
 
     void OnUpdate(object sender, RoutedEventArgs e)
     {

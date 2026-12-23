@@ -7,6 +7,23 @@ namespace SnowDepot;
 /// <summary>Что осталось после возврата исходной общей папки.</summary>
 sealed record RepairResult(string PlayedPath, bool HasPlayed);
 
+/// <summary>Не даёт двум копиям программы одновременно работать с сейвами одного пользователя.</summary>
+static class SessionLock
+{
+    public static FileStream Acquire(AppPaths paths)
+    {
+        Directory.CreateDirectory(paths.DataRoot);
+        try
+        {
+            return new FileStream(paths.LockFile, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None);
+        }
+        catch (IOException ex)
+        {
+            throw new LauncherException("SnowDepot уже выполняет игру или восстановление. Дождись завершения.", ex);
+        }
+    }
+}
+
 /// <summary>Общая папка сейвов, временные папки рядом с ней и манифест.</summary>
 sealed class SessionFiles(string sharedSaves, AppPaths paths, LogWriter log)
 {

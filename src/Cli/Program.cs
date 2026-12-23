@@ -80,16 +80,29 @@ sealed class ConsoleUi : ILauncherUi
         Console.ResetColor();
     }
 
-    public bool AskPlayOffline(string lastLocalSaveDate)
+    public void Progress(LauncherStep step) { }
+
+    public bool AskAcceptServer(SnapshotInfo server, SnapshotInfo local)
     {
-        Console.WriteLine($"Последние локальные сейвы: {lastLocalSaveDate}.");
+        Console.WriteLine($"  На сервере: {Describe(server)}");
+        Console.WriteLine($"  Здесь:      {Describe(local)}");
+        return Ask("Заменить локальные сейвы? [Y/N, Enter = N]", ["Y", "N", "Д"], "N") != "N";
+    }
+
+    static string Describe(SnapshotInfo x) => x.Summary is null
+        ? $"{x.Date}, {x.Origin}"
+        : $"{x.Date}, {x.Origin}, ранг {x.Summary.Rank}, {x.Summary.Money:N0} $, {x.Summary.Place}";
+
+    public bool AskPlayOffline(SnapshotInfo local)
+    {
+        Console.WriteLine($"Последние локальные сейвы: {Describe(local)}.");
         return Ask("Играть офлайн? [Y/N, Enter = N]", ["Y", "N", "Д"], "N") != "N";
     }
 
     public ConflictChoice AskConflict(SnapshotInfo server, SnapshotInfo offline)
     {
-        Console.WriteLine($"  1 - сервер: {server.Date}, {server.Description}");
-        Console.WriteLine($"  2 - офлайн: {offline.Date}, {offline.Description}");
+        Console.WriteLine($"  1 - сервер: {Describe(server)}");
+        Console.WriteLine($"  2 - офлайн: {Describe(offline)}");
         return Ask("Что оставить? [1/2, Enter = 1]", ["1", "2"], "1") == "1" ? ConflictChoice.Server : ConflictChoice.Offline;
     }
 

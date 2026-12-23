@@ -6,5 +6,6 @@
   </PropertyGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="SnowDepot.Tests" />
+    <InternalsVisibleTo Include="SnowDepot.UiTests" />
   </ItemGroup>
 </Project>

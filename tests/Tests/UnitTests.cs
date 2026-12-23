@@ -29,7 +29,9 @@ public sealed class LogTests
     {
         public List<string> Messages { get; } = [];
         public void Report(LogLevel level, string message) => Messages.Add(message);
-        public bool AskPlayOffline(string lastLocalSaveDate) => false;
+        public void Progress(LauncherStep step) { }
+        public bool AskPlayOffline(SnapshotInfo local) => false;
+        public bool AskAcceptServer(SnapshotInfo server, SnapshotInfo local) => false;
         public ConflictChoice AskConflict(SnapshotInfo server, SnapshotInfo offline) => ConflictChoice.Server;
     }
 

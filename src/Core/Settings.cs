@@ -128,6 +128,11 @@ public sealed class HistorySettings
     public int MinSnapshots { get; set; } = 2;
     public int MaxSnapshots { get; set; } = 10;
     public CleanupMode Cleanup { get; set; } = CleanupMode.Full;
+
+    /// <summary>Делать перед игрой архив сейвов на этом компьютере.</summary>
+    public bool Copies { get; set; } = true;
+    public int CopyCount { get; set; } = 10;
+    public int CopyDays { get; set; } = 30;
 }
 
 public sealed class LogSettings
@@ -158,6 +163,9 @@ public sealed partial record LauncherConfig
     public required bool Compact { get; init; }
     public required int MinSnapshots { get; init; }
     public required int MaxSnapshots { get; init; }
+    public required bool Copies { get; init; }
+    public required int CopyCount { get; init; }
+    public required int CopyDays { get; init; }
     public required int LogRetention { get; init; }
 
     public string GameProcessName =>
@@ -170,6 +178,8 @@ public sealed partial record LauncherConfig
         InRange(history.MaxSnapshots, 1, int.MaxValue, "Наибольшее число снимков");
         if (history.MaxSnapshots <= history.MinSnapshots)
             throw new LauncherException("Наибольшее число снимков должно быть больше наименьшего.");
+        InRange(history.CopyCount, 1, 1000, "Число хранимых копий");
+        InRange(history.CopyDays, 1, 3650, "Срок хранения копий в днях");
         InRange(settings.Logs.Retention, 1, 1000, "Число хранимых логов");
         InRange(settings.Git.NetworkTimeoutSeconds, 10, 600, "Время ожидания сервера в секундах");
 
@@ -201,6 +211,9 @@ public sealed partial record LauncherConfig
             Compact = history.Compact,
             MinSnapshots = history.MinSnapshots,
             MaxSnapshots = history.MaxSnapshots,
+            Copies = history.Copies,
+            CopyCount = history.CopyCount,
+            CopyDays = history.CopyDays,
             LogRetention = settings.Logs.Retention,
         };
     }

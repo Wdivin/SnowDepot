@@ -70,6 +70,22 @@ sealed class FileTree(LogWriter log)
         return SHA256.HashData(stream);
     }
 
+    /// <summary>Короткий отпечаток содержимого папки: имена и SHA-256 всех файлов.</summary>
+    public static string Fingerprint(string folder) =>
+        Fingerprint(List(folder).Select(x => (x.Relative, (Func<Stream>)(() => File.OpenRead(x.Full)))));
+
+    public static string Fingerprint(IEnumerable<(string Relative, Func<Stream> Open)> items)
+    {
+        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+        foreach (var (relative, open) in items.OrderBy(x => x.Relative, StringComparer.Ordinal))
+        {
+            using var stream = open();
+            hash.AppendData(Encoding.UTF8.GetBytes(relative + "\0"));
+            hash.AppendData(SHA256.HashData(stream));
+        }
+        return Convert.ToHexStringLower(hash.GetHashAndReset())[..12];
+    }
+
     sealed record Item(string Relative, string Full, long Length);
 
     static List<Item> List(string root)

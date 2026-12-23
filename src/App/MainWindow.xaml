@@ -16,15 +16,26 @@
       <ListBox x:Name="Menu" BorderThickness="0" Background="Transparent" AutomationProperties.Name="Разделы"
                SelectionChanged="OnMenuChanged">
         <ListBoxItem Tag="home" Content="Главная" />
+        <ListBoxItem Tag="history" Content="История" />
         <ListBoxItem Tag="settings" Content="Настройки" />
         <ListBoxItem Tag="log" Content="Журнал" />
       </ListBox>
     </DockPanel>
     <DockPanel Grid.Column="1">
-      <Border x:Name="UpdateBar" DockPanel.Dock="Top" Style="{DynamicResource Card}" Margin="24,16,24,0" Padding="16,10" Visibility="Collapsed">
+      <Border x:Name="UpdateBar" DockPanel.Dock="Top" Style="{DynamicResource Card}" Margin="24,16,24,0" Padding="16,12" Visibility="Collapsed"
+              BorderBrush="{DynamicResource AccentFillColorDefaultBrush}">
         <DockPanel>
-          <Button x:Name="UpdateButton" DockPanel.Dock="Right" Click="OnUpdate" Margin="12,0,0,0" />
-          <TextBlock x:Name="UpdateText" Style="{DynamicResource Text}" VerticalAlignment="Center" />
+          <TextBlock x:Name="UpdateIcon" DockPanel.Dock="Left" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="22" Margin="0,2,14,0"
+                     Foreground="{DynamicResource AccentTextFillColorPrimaryBrush}" VerticalAlignment="Top" />
+          <StackPanel DockPanel.Dock="Right" Orientation="Horizontal" VerticalAlignment="Center" Margin="16,0,0,0">
+            <Button x:Name="UpdateNews" Content="Что нового" Click="OnUpdateNews" Margin="0,0,8,0" />
+            <Button x:Name="UpdateButton" Click="OnUpdate" Style="{DynamicResource AccentButtonStyle}" />
+          </StackPanel>
+          <StackPanel VerticalAlignment="Center">
+            <TextBlock x:Name="UpdateTitle" Style="{DynamicResource CardTitle}" Margin="0" AutomationProperties.LiveSetting="Polite" />
+            <TextBlock x:Name="UpdateText" Style="{DynamicResource Secondary}" Margin="0,2,0,0" />
+            <ProgressBar x:Name="UpdateProgress" Margin="0,8,0,2" AutomationProperties.Name="Загрузка обновления" />
+          </StackPanel>
         </DockPanel>
       </Border>
       <ContentControl x:Name="Page" Focusable="False" />

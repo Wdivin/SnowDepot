@@ -25,7 +25,7 @@ public sealed class ReportTests
         foreach (var secret in new[] { box.Root, "Домашний", "Пупкин", "vasya", "example.com", "someone", "token", "Личное", "Моя папка", "server", Environment.MachineName })
             Assert.DoesNotContain(secret, report, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain($"[{Environment.UserName}]", report, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("SnowDepot 0.3.0", report);
+        Assert.Contains("SnowDepot " + typeof(Settings).Assembly.GetName().Version!.ToString(3), report);
         Assert.Contains("Нет доступа к '<сейвы игры>", report);
         Assert.Contains("Permission denied", report);
         Assert.Contains("[2026-12-23_10-00-00]", report);

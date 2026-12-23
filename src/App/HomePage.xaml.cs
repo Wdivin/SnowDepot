@@ -157,7 +157,9 @@ public sealed partial class HomePage : UserControl
     public static (string Title, string Text) Describe(LauncherStep step) => step switch
     {
         LauncherStep.Recover => ("Восстанавливаю прошлую игру", "Общая папка сейвов возвращается на место."),
+        LauncherStep.Copy => ("Делаю копию сейвов", "Она останется на этом компьютере."),
         LauncherStep.Sync => ("Сверяю сейвы с сервером", ""),
+        LauncherStep.Restore => ("Возвращаю выбранные сейвы", ""),
         LauncherStep.Prepare => ("Подготавливаю сейвы", ""),
         LauncherStep.Game => ("Игра запущена", "Когда выйдешь из игры, сейвы сохранятся сами. Не закрывай SnowDepot."),
         LauncherStep.Save => ("Сохраняю прогресс", "Не выключай компьютер."),

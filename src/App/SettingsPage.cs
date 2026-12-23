@@ -119,6 +119,8 @@ sealed class SettingsPage : UserControl
             x => x.Folders.SharedSaves, (x, v) => x.Folders.SharedSaves = v);
         Folder(card, "Личный репозиторий", "Твои сейвы и их история", paths.DefaultRepository,
             x => x.Folders.Repository, (x, v) => x.Folders.Repository = v);
+        Folder(card, "Копии сейвов", "Архивы, которые делаются перед игрой", paths.DefaultBackups,
+            x => x.Folders.Backups, (x, v) => x.Folders.Backups = v);
         Folder(card, "Логи", null, paths.DefaultLogs, x => x.Folders.Logs, (x, v) => x.Folders.Logs = v);
         card.Children.Add(FormParts.Row(FormParts.Command("Вернуть все папки по умолчанию", () =>
         {
@@ -151,8 +153,10 @@ sealed class SettingsPage : UserControl
             (CleanupMode.Full, "Полная, дольше"), (CleanupMode.Quick, "Быстрая"));
         Text(card, "Подпись снимков", null, x => x.Git.CommitMessage, (x, v) => x.Git.CommitMessage = v ?? "");
 
-        card = FormParts.Card(tab, "Логи");
-        Number(card, "Сколько хранить логов", null, x => x.Logs.Retention, (x, v) => x.Logs.Retention = v);
+        card = FormParts.Card(tab, "Копии на этом компьютере");
+        Check(card, "Делать копию перед каждой игрой", x => x.History.Copies, (x, v) => x.History.Copies = v);
+        Number(card, "Сколько копий хранить", null, x => x.History.CopyCount, (x, v) => x.History.CopyCount = v);
+        Number(card, "Удалять старше, дней", null, x => x.History.CopyDays, (x, v) => x.History.CopyDays = v);
     }
 
     void BuildWindow(StackPanel tab)
@@ -181,8 +185,9 @@ sealed class SettingsPage : UserControl
 
     void BuildService(StackPanel tab)
     {
-        var card = FormParts.Card(tab, "Проверка");
+        var card = FormParts.Card(tab, "Проверка и журнал");
         card.Children.Add(FormParts.Row(Idle(FormParts.Command("Проверить настройки", () => AppHost.Start(CheckSettings())))));
+        Number(card, "Сколько хранить логов", null, x => x.Logs.Retention, (x, v) => x.Logs.Retention = v);
 
         if (host.CanInstall)
         {
@@ -475,7 +480,7 @@ sealed class SettingsPage : UserControl
 
     void Check(Panel card, string title, Func<Settings, bool> get, Action<Settings, bool> set)
     {
-        var box = new CheckBox { Content = title, Margin = new Thickness(0, 6, 0, 6) };
+        var box = new CheckBox { Content = title, Margin = new Thickness(0, 4, 0, 4) };
         box.Click += (_, _) => Changed();
         card.Children.Add(box);
         Bind(x => box.IsChecked = get(x), x => set(x, box.IsChecked == true));

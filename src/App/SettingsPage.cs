@@ -39,6 +39,7 @@ sealed class SettingsPage : UserControl
         BuildWindow(Tab("Окно"));
         BuildUpdates(Tab("Обновления"));
         BuildService(Tab("Сервис"));
+        BuildAbout(Tab("О программе"));
         tabs.SelectedItem = tabs.Items.Cast<TabItem>().FirstOrDefault(x => (string)x.Header == host.SettingsTab) ?? tabs.Items[0];
         tabs.SelectionChanged += (_, e) =>
         {
@@ -202,6 +203,21 @@ sealed class SettingsPage : UserControl
         tools.Add(FormParts.Command("Открыть файл настроек", () => host.OpenFile(host.Paths.SettingsFile)));
         tools.Add(FormParts.Command("Сбросить все настройки", ResetAll));
         card.Children.Add(FormParts.Row([.. tools]));
+    }
+
+    void BuildAbout(StackPanel tab)
+    {
+        var card = FormParts.Card(tab, "SnowDepot " + UpdateService.Display(App.CurrentVersion));
+        card.Children.Add(AppDialog.Styled("Text", "Автор: " + About.Author));
+        foreach (var text in new[] { About.Terms, About.Unofficial })
+        {
+            var block = AppDialog.Styled("Text", text);
+            block.Margin = new Thickness(0, 8, 0, 0);
+            card.Children.Add(block);
+        }
+        card.Children.Add(FormParts.Row(
+            FormParts.Command("Страница проекта", () => host.OpenUrl(About.Project)),
+            FormParts.Command("Лицензия MIT", () => host.OpenUrl(About.License))));
     }
 
     // ---- действия ----

@@ -62,6 +62,12 @@ sealed class SetupPage : UserControl
         var row = buttons.ToList();
         if (back.Count > 0) row.Add(FormParts.Command("Назад", () => Open(back.Pop())));
         content.Children.Add(FormParts.Row([.. row]));
+
+        // Условия видны до любых действий: на первом шаге, каким бы он ни был.
+        if (back.Count > 0 || step == Done) return;
+        var terms = AppDialog.Styled("Secondary", $"Автор: {About.Author}. {About.Terms}");
+        terms.Margin = new Thickness(0, 12, 0, 0);
+        content.Children.Add(terms);
     }
 
     /// <summary>Долгое действие шага. Ошибка остаётся на шаге, введённое не теряется.</summary>
@@ -147,6 +153,10 @@ sealed class SetupPage : UserControl
         TextBox exe = null!;
         exe = FormParts.Field(card, "Файл игры", null, new TextBox { Text = settings.Folders.GameExe ?? GameLocator.FromRunningGame() ?? "" },
             FormParts.Command("Выбрать…", () => SettingsPage.ChooseGame(host, exe)));
+        TextBox saves = null!;
+        saves = FormParts.Field(card, "Папка сейвов", "Зависит от издания игры. В ней лежит CompleteSave.cfg",
+            new TextBox { Text = settings.Folders.SharedSaves ?? host.Paths.DefaultSharedSaves },
+            FormParts.Command("Выбрать…", () => ChooseFolder(saves)));
         Buttons(FormParts.Command("Далее", () =>
         {
             if (!File.Exists(exe.Text.Trim()))
@@ -154,9 +164,31 @@ sealed class SetupPage : UserControl
                 error.Text = "Такого файла нет.";
                 return;
             }
-            settings.Folders.GameExe = exe.Text.Trim();
+            try
+            {
+                settings.Folders.GameExe = exe.Text.Trim();
+                settings.Folders.SharedSaves = saves.Text.Trim().TrimEnd('\\') is { Length: > 0 } folder &&
+                    !folder.Equals(host.Paths.DefaultSharedSaves, StringComparison.OrdinalIgnoreCase) ? folder : null;
+                var config = LauncherConfig.Resolve(settings, host.Paths);
+                PathGuard.Check(config, host.Paths).ThrowIfInvalid();
+                // Самой папки может не быть, пока игру не запускали, но место для неё должно существовать.
+                if (!Directory.Exists(Path.GetDirectoryName(config.SharedSaves)))
+                    throw new LauncherException("Папка сейвов не найдена. Запусти игру один раз или укажи, где лежат сейвы.");
+            }
+            catch (LauncherException ex)
+            {
+                error.Text = ex.Message;
+                return;
+            }
             Next(Saves);
         }, accent: true));
+    }
+
+    void ChooseFolder(TextBox box)
+    {
+        var dialog = new Microsoft.Win32.OpenFolderDialog { Title = "Папка сейвов игры" };
+        if (Directory.Exists(box.Text)) dialog.InitialDirectory = box.Text;
+        if (dialog.ShowDialog(host.Window) == true) box.Text = dialog.FolderName;
     }
 
     void Saves()

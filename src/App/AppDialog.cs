@@ -24,9 +24,10 @@ sealed class AppDialog : Window
         SizeToContent = SizeToContent.Height;
         MaxHeight = 700;
         ResizeMode = ResizeMode.NoResize;
-        ShowInTaskbar = owner is null;
-        WindowStartupLocation = owner is null ? WindowStartupLocation.CenterScreen : WindowStartupLocation.CenterOwner;
-        if (owner is { IsVisible: true }) Owner = owner;
+        var visible = owner is { IsVisible: true };
+        ShowInTaskbar = !visible;
+        WindowStartupLocation = !visible ? WindowStartupLocation.CenterScreen : WindowStartupLocation.CenterOwner;
+        if (visible) Owner = owner;
         SetResourceReference(BackgroundProperty, "SolidBackgroundFillColorBaseBrush");
 
         var text = new StackPanel { Margin = new Thickness(24, 20, 24, 20) };

@@ -282,6 +282,13 @@ sealed partial class SaveRepository
     string CommitDate(string commit, string format = "%d.%m.%Y %H:%M") =>
         git.Run("log", "-1", $"--date=format:{format}", "--format=%cd", commit);
 
+    /// <summary>Репозиторий выделен только под сейвы, поэтому в снимок попадает всё.</summary>
+    public void CommitAll(string suffix = "")
+    {
+        git.Run("add", "-A");
+        git.Run("commit", "-m", CommitMessage(suffix));
+    }
+
     string CommitMessage(string suffix) =>
         $"{config.CommitMessage} [{config.ComputerName}] [{Environment.UserName}] [{DateTime.Now:yyyy-MM-dd_HH-mm-ss}] {suffix}".TrimEnd();
 
@@ -307,9 +314,7 @@ sealed partial class SaveRepository
         var changed = git.Run("status", "--porcelain").Length > 0;
         if (changed)
         {
-            // Репозиторий выделен только под сейвы, поэтому добавляется всё.
-            git.Run("add", "-A");
-            git.Run("commit", "-m", CommitMessage(suffix));
+            CommitAll(suffix);
         }
         else
         {

@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 
@@ -23,11 +24,13 @@ public sealed partial class MainWindow : Window
         home = new HomePage(host);
         log = new LogPage(host);
         host.Navigate += Show;
+        host.PlayRequested += Play;
         host.Updates.Changed += ShowUpdate;
         host.BusyChanged += ShowUpdate;
         Closing += OnClosing;
         Loaded += (_, _) => AppHost.Start(CheckUpdates());
-        Show("home");
+        host.Ui.Progressed += step => { if (step == LauncherStep.Game) host.HideForGame(); };
+        Show(File.Exists(host.Paths.SettingsFile) ? "home" : "setup");
     }
 
     internal object CurrentPage => Page.Content;
@@ -53,12 +56,26 @@ public sealed partial class MainWindow : Window
         {
             "settings" => settings ??= new SettingsPage(host),
             "log" => log,
+            "setup" => new SetupPage(host),
             _ => home,
         };
         switching = true;
-        Menu.SelectedItem = Menu.Items.Cast<ListBoxItem>().First(x => (string)x.Tag == page);
+        Menu.SelectedItem = Menu.Items.Cast<ListBoxItem>().FirstOrDefault(x => (string)x.Tag == page);
         switching = false;
         if (Page.Content == home) AppHost.Start(home.Refresh());
+    }
+
+    void Play()
+    {
+        if (!File.Exists(host.Paths.SettingsFile))
+        {
+            Show("setup");
+            host.ShowWindow();
+            return;
+        }
+        Show("home");
+        if (Page.Content == home) AppHost.Start(home.Execute(x => x.Play()));
+        else host.ShowWindow();
     }
 
     void ShowUpdate()
@@ -90,12 +107,24 @@ public sealed partial class MainWindow : Window
         if (host.Busy)
         {
             e.Cancel = true;
-            AppDialog.Tell(this, "Подожди немного", "SnowDepot следит за игрой и сейвами. Окно можно свернуть, а закрыть — когда операция завершится.");
+            if (host.Tray is null)
+                AppDialog.Tell(this, "Подожди немного", "SnowDepot следит за игрой и сейвами. Закрыть его можно, когда операция завершится.");
+            else
+            {
+                Hide();
+                host.Notify("SnowDepot продолжает работать", "Он сохранит сейвы, когда игра закончится.");
+            }
             return;
         }
         if (Page.Content is SettingsPage open && !open.Leave())
         {
             e.Cancel = true;
+            return;
+        }
+        if (!host.Exiting && !restart && host.Tray is not null && host.LoadSettings().App.CloseToTray)
+        {
+            e.Cancel = true;
+            Hide();
             return;
         }
         host.Updates.Cancel();
@@ -108,9 +137,5 @@ public sealed partial class MainWindow : Window
         catch (Exception ex) { AppDialog.Tell(this, "Обновление не установлено", ex.Message); }
     }
 
-    public void BringForward()
-    {
-        if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
-        Activate();
-    }
+    public void BringForward() => host.ShowWindow();
 }

@@ -6,53 +6,66 @@ using Microsoft.Win32;
 
 namespace SnowDepot.App;
 
-/// <summary>Настройки. Изменения действуют только после сохранения.</summary>
+/// <summary>Настройки по вкладкам. Изменения действуют только после сохранения.</summary>
 sealed class SettingsPage : UserControl
 {
-    readonly AppHost host;
-    readonly StackPanel content = new() { Margin = new Thickness(24, 20, 24, 8), MaxWidth = 760 };
-    readonly TextBlock error = AppDialog.Styled("ErrorText", "");
-    readonly Button save = new() { Content = "Сохранить", MinWidth = 110 };
-    readonly Button revert = new() { Content = "Отменить изменения", Margin = new Thickness(8, 0, 0, 0) };
+    /// <summary>Поле умеет показать значение из настроек и записать его обратно.</summary>
+    sealed record FieldBinding(TabItem Tab, Action<Settings> Load, Action<Settings> Store);
 
-    // Каждое поле умеет показать значение из настроек и записать его обратно.
-    readonly List<(Action<Settings> Load, Action<Settings> Store)> fields = [];
+    readonly AppHost host;
+    readonly TabControl tabs = new() { Margin = new Thickness(24, 0, 24, 0) };
+    readonly TextBlock error = AppDialog.Styled("ErrorText", "");
+    readonly Button save;
+    readonly Button revert;
+
+    readonly List<FieldBinding> fields = [];
     readonly List<(TextBox Box, string Default)> folders = [];
     readonly List<Control> idleOnly = [];
     readonly TextBlock updateText = AppDialog.Styled("Secondary", "");
     readonly TextBlock address = AppDialog.Styled("Secondary", "");
-    TextBox repository = null!;
+    TabItem current = null!;
     TextBox gameExe = null!;
     bool loading;
 
     public SettingsPage(AppHost host)
     {
         this.host = host;
-        content.Children.Add(AppDialog.Styled("PageTitle", "Настройки"));
-        BuildGame();
-        BuildFolders();
-        BuildRepository();
-        BuildHistory();
-        BuildApp();
+        save = FormParts.Command("Сохранить", () => AppHost.Start(Save()), accent: true);
+        revert = FormParts.Command("Отменить изменения", () => Load(host.LoadSettings()));
+        BuildGame(Tab("Игра"));
+        BuildFolders(Tab("Папки"));
+        BuildServer(Tab("Сервер"));
+        BuildHistory(Tab("История"));
+        BuildWindow(Tab("Окно"));
+        BuildUpdates(Tab("Обновления"));
+        BuildService(Tab("Сервис"));
+        tabs.SelectedItem = tabs.Items.Cast<TabItem>().FirstOrDefault(x => (string)x.Header == host.SettingsTab) ?? tabs.Items[0];
+        tabs.SelectionChanged += (_, e) =>
+        {
+            // Событие приходит и от списков внутри вкладки.
+            if (e.Source == tabs && tabs.SelectedItem is TabItem { Header: string name }) host.SettingsTab = name;
+        };
 
-        save.SetResourceReference(StyleProperty, "AccentButtonStyle");
-        save.Click += async (_, _) => await Save();
-        revert.Click += (_, _) => Load(host.LoadSettings());
-        var bar = new StackPanel { Margin = new Thickness(24, 12, 24, 16), MaxWidth = 760 };
-        error.Margin = new Thickness(0, 0, 0, 8);
+        var title = AppDialog.Styled("PageTitle", "Настройки");
+        title.Margin = new Thickness(24, 20, 24, 8);
+        var bar = new StackPanel { Margin = new Thickness(24, 8, 24, 12) };
         AutomationProperties.SetLiveSetting(error, AutomationLiveSetting.Assertive);
         bar.Children.Add(error);
-        bar.Children.Add(Row(save, revert));
+        bar.Children.Add(FormParts.Row(save, revert));
         var layout = new DockPanel();
+        DockPanel.SetDock(title, Dock.Top);
         DockPanel.SetDock(bar, Dock.Bottom);
+        layout.Children.Add(title);
         layout.Children.Add(bar);
-        layout.Children.Add(new ScrollViewer { Content = content, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Focusable = false });
+        layout.Children.Add(tabs);
         Content = layout;
 
         Loaded += (_, _) =>
         {
             host.BusyChanged += ShowState;
             host.Updates.Changed += ShowUpdate;
+            // Пока страница была закрыта, файл мог изменить мастер или главная.
+            if (!Dirty) Load(host.LoadSettings());
             ShowState();
             ShowUpdate();
         };
@@ -66,78 +79,124 @@ sealed class SettingsPage : UserControl
 
     public bool Dirty { get; private set; }
 
-    // ---- разделы ----
+    // ---- вкладки ----
 
-    void BuildGame()
+    StackPanel Tab(string title)
     {
-        var card = Card("Игра");
-        gameExe = Text(card, "Файл игры", "Обычно SnowRunner.exe в папке Sources\\Bin.",
-            x => x.Folders.GameExe, (x, v) => x.Folders.GameExe = v,
-            Command("Выбрать…", ChooseGame), Command("Показать", () => OpenParent(gameExe.Text)));
-        Text(card, "Рабочая папка", "Пусто — папка, где лежит файл игры.",
-            x => x.Folders.GameWorkingDirectory, (x, v) => x.Folders.GameWorkingDirectory = v);
-        Text(card, "Параметры запуска", null, x => x.Game.Arguments, (x, v) => x.Game.Arguments = v);
+        var content = new StackPanel { Margin = new Thickness(0, 12, 12, 0), MaxWidth = 860, HorizontalAlignment = HorizontalAlignment.Stretch };
+        current = new TabItem
+        {
+            Header = title,
+            Content = new ScrollViewer { Content = content, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Focusable = false },
+        };
+        tabs.Items.Add(current);
+        return content;
     }
 
-    void BuildFolders()
+    void BuildGame(StackPanel tab)
     {
-        var card = Card("Папки");
+        var card = FormParts.Card(tab, "Запуск");
+        gameExe = Text(card, "Файл игры", "Обычно SnowRunner.exe в папке Sources\\Bin",
+            x => x.Folders.GameExe, (x, v) => x.Folders.GameExe = v,
+            FormParts.Command("Выбрать…", () => ChooseGame(host, gameExe)), FormParts.Command("Показать", () => OpenParent(gameExe.Text)));
+        Text(card, "Рабочая папка", "Пусто — папка, где лежит игра",
+            x => x.Folders.GameWorkingDirectory, (x, v) => x.Folders.GameWorkingDirectory = v);
+        Text(card, "Параметры запуска", null, x => x.Game.Arguments, (x, v) => x.Game.Arguments = v);
+
+        card = FormParts.Card(tab, "Перед игрой");
+        Choice(card, "Если нет связи с сервером", x => x.Git.Offline, (x, v) => x.Git.Offline = v,
+            (OfflinePolicy.Ask, "Спрашивать"), (OfflinePolicy.Play, "Играть офлайн"), (OfflinePolicy.Cancel, "Не запускать игру"));
+        Number(card, "Ждать ответа сервера, секунд", null, x => x.Git.NetworkTimeoutSeconds, (x, v) => x.Git.NetworkTimeoutSeconds = v);
+        Choice(card, "Если на сервере сейвы новее", x => x.Git.NewerServer, (x, v) => x.Git.NewerServer = v,
+            (NewerServerPolicy.Replace, "Загружать сразу"), (NewerServerPolicy.Ask, "Спрашивать"));
+    }
+
+    void BuildFolders(StackPanel tab)
+    {
+        var card = FormParts.Card(tab);
         var paths = host.Paths;
-        Folder(card, "Сейвы игры", "Общая папка, откуда игра читает сохранения.", paths.DefaultSharedSaves,
+        Folder(card, "Сейвы игры", "Общая папка, откуда игра читает сохранения", paths.DefaultSharedSaves,
             x => x.Folders.SharedSaves, (x, v) => x.Folders.SharedSaves = v);
-        repository = Folder(card, "Личный репозиторий", "Твои сейвы и их история.", paths.DefaultRepository,
+        Folder(card, "Личный репозиторий", "Твои сейвы и их история", paths.DefaultRepository,
             x => x.Folders.Repository, (x, v) => x.Folders.Repository = v);
         Folder(card, "Логи", null, paths.DefaultLogs, x => x.Folders.Logs, (x, v) => x.Folders.Logs = v);
-        card.Children.Add(Row(Command("Вернуть все папки по умолчанию", () =>
+        card.Children.Add(FormParts.Row(FormParts.Command("Вернуть все папки по умолчанию", () =>
         {
             foreach (var (box, value) in folders) box.Text = value;
         })));
     }
 
-    void BuildRepository()
+    void BuildServer(StackPanel tab)
     {
-        var card = Card("Сервер сейвов");
+        var card = FormParts.Card(tab, "Репозиторий с сейвами");
         card.Children.Add(address);
-        card.Children.Add(Row(Idle(Command("Загрузить с сервера…", () => AppHost.Start(Clone()))), Idle(Command("Скопировать из папки…", () => AppHost.Start(CopyRepository())))));
+        card.Children.Add(FormParts.Row(Idle(FormParts.Command("Загрузить с сервера…", () => AppHost.Start(Clone()))),
+            Idle(FormParts.Command("Скопировать из папки…", () => AppHost.Start(CopyRepository())))));
         Text(card, "Ветка", null, x => x.Git.Branch, (x, v) => x.Git.Branch = v ?? "");
-        Text(card, "Имя сервера в Git", "Почти всегда origin.", x => x.Git.Remote, (x, v) => x.Git.Remote = v ?? "");
-        Text(card, "Имя автора", "Пусто — из настроек Git.", x => x.Git.UserName, (x, v) => x.Git.UserName = v);
-        Text(card, "Почта автора", "Пусто — из настроек Git. Видна всем, у кого есть доступ к репозиторию.", x => x.Git.UserEmail, (x, v) => x.Git.UserEmail = v);
-        Text(card, "Название этого компьютера", $"Пусто — {Environment.MachineName}.", x => x.Git.ComputerName, (x, v) => x.Git.ComputerName = v);
-        Text(card, "Подпись снимков", null, x => x.Git.CommitMessage, (x, v) => x.Git.CommitMessage = v ?? "");
-        Number(card, "Сколько секунд ждать ответа сервера", x => x.Git.NetworkTimeoutSeconds, (x, v) => x.Git.NetworkTimeoutSeconds = v);
-        Choice(card, "Если нет связи с сервером", x => x.Git.Offline, (x, v) => x.Git.Offline = v,
-            (OfflinePolicy.Ask, "Спрашивать"), (OfflinePolicy.Play, "Играть офлайн"), (OfflinePolicy.Cancel, "Не запускать игру"));
-        Choice(card, "Если на сервере более новые сейвы", x => x.Git.NewerServer, (x, v) => x.Git.NewerServer = v,
-            (NewerServerPolicy.Replace, "Загружать сразу"), (NewerServerPolicy.Ask, "Спрашивать"));
+        Text(card, "Имя сервера в Git", "Почти всегда origin", x => x.Git.Remote, (x, v) => x.Git.Remote = v ?? "");
+
+        card = FormParts.Card(tab, "Подпись сейвов");
+        Text(card, "Название этого компьютера", $"Пусто — {Environment.MachineName}", x => x.Git.ComputerName, (x, v) => x.Git.ComputerName = v);
+        Text(card, "Имя автора", "Пусто — из настроек Git", x => x.Git.UserName, (x, v) => x.Git.UserName = v);
+        Text(card, "Почта автора", "Пусто — из настроек Git", x => x.Git.UserEmail, (x, v) => x.Git.UserEmail = v);
     }
 
-    void BuildHistory()
+    void BuildHistory(StackPanel tab)
     {
-        var card = Card("История сейвов");
+        var card = FormParts.Card(tab, "Снимки сейвов");
         Check(card, "Сжимать историю, когда снимков становится много", x => x.History.Compact, (x, v) => x.History.Compact = v);
-        Number(card, "Сжимать, когда снимков станет", x => x.History.MaxSnapshots, (x, v) => x.History.MaxSnapshots = v);
-        Number(card, "Сколько последних оставлять", x => x.History.MinSnapshots, (x, v) => x.History.MinSnapshots = v);
+        Number(card, "Сжимать, когда снимков станет", null, x => x.History.MaxSnapshots, (x, v) => x.History.MaxSnapshots = v);
+        Number(card, "Сколько последних оставлять", null, x => x.History.MinSnapshots, (x, v) => x.History.MinSnapshots = v);
         Choice(card, "Очистка места после сжатия", x => x.History.Cleanup, (x, v) => x.History.Cleanup = v,
             (CleanupMode.Full, "Полная, дольше"), (CleanupMode.Quick, "Быстрая"));
-        Number(card, "Сколько хранить логов", x => x.Logs.Retention, (x, v) => x.Logs.Retention = v);
+        Text(card, "Подпись снимков", null, x => x.Git.CommitMessage, (x, v) => x.Git.CommitMessage = v ?? "");
+
+        card = FormParts.Card(tab, "Логи");
+        Number(card, "Сколько хранить логов", null, x => x.Logs.Retention, (x, v) => x.Logs.Retention = v);
     }
 
-    void BuildApp()
+    void BuildWindow(StackPanel tab)
     {
-        var card = Card("Приложение");
+        var card = FormParts.Card(tab);
         Choice(card, "Тема", x => x.App.Theme, (x, v) => x.App.Theme = v,
             (AppTheme.System, "Как в Windows"), (AppTheme.Light, "Светлая"), (AppTheme.Dark, "Тёмная"));
-        Choice(card, "Обновления", x => x.App.Updates, (x, v) => x.App.Updates = v,
-            (UpdateChannel.Stable, "Обычные версии"), (UpdateChannel.Preview, "И тестовые версии"), (UpdateChannel.Off, "Не проверять"));
-        Check(card, "Скачивать обновления сразу, ставить при выходе", x => x.App.DownloadUpdates, (x, v) => x.App.DownloadUpdates = v);
-        updateText.Margin = new Thickness(0, 4, 0, 0);
+        Choice(card, "Во время игры", x => x.App.DuringGame, (x, v) => x.App.DuringGame = v,
+            (GameWindow.Tray, "Прятать к часам"), (GameWindow.Minimize, "Сворачивать"), (GameWindow.Keep, "Не трогать окно"));
+        Choice(card, "После игры", x => x.App.AfterGame, (x, v) => x.App.AfterGame = v,
+            (AfterGame.Show, "Показать окно"), (AfterGame.Tray, "Не показывать"), (AfterGame.Exit, "Закрыть SnowDepot"));
+        Check(card, "Крестик прячет окно к часам, а не закрывает SnowDepot", x => x.App.CloseToTray, (x, v) => x.App.CloseToTray = v);
+        Check(card, "Показывать уведомления", x => x.App.Notifications, (x, v) => x.App.Notifications = v);
+    }
+
+    void BuildUpdates(StackPanel tab)
+    {
+        var card = FormParts.Card(tab);
+        Choice(card, "Какие версии предлагать", x => x.App.Updates, (x, v) => x.App.Updates = v,
+            (UpdateChannel.Stable, "Обычные"), (UpdateChannel.Preview, "И тестовые"), (UpdateChannel.Off, "Не проверять"));
+        Check(card, "Скачивать сразу, ставить при выходе", x => x.App.DownloadUpdates, (x, v) => x.App.DownloadUpdates = v);
+        updateText.Margin = new Thickness(0, 8, 0, 0);
         card.Children.Add(updateText);
-        var tools = new List<Button> { Idle(Command("Проверить обновления", () => AppHost.Start(CheckUpdates()))), Idle(Command("Проверить настройки", () => AppHost.Start(CheckSettings()))) };
-        if (host.Script.HasConfig) tools.Add(Idle(Command("Перенести из скрипта…", () => AppHost.Start(Import()))));
-        tools.Add(Command("Открыть файл настроек", () => host.OpenFile(host.Paths.SettingsFile)));
-        tools.Add(Command("Сбросить все настройки", ResetAll));
-        card.Children.Add(Row([.. tools]));
+        card.Children.Add(FormParts.Row(Idle(FormParts.Command("Проверить сейчас", () => AppHost.Start(CheckUpdates())))));
+    }
+
+    void BuildService(StackPanel tab)
+    {
+        var card = FormParts.Card(tab, "Проверка");
+        card.Children.Add(FormParts.Row(Idle(FormParts.Command("Проверить настройки", () => AppHost.Start(CheckSettings())))));
+
+        if (host.CanInstall)
+        {
+            card = FormParts.Card(tab, "Установка");
+            card.Children.Add(AppDialog.Styled("Secondary", "Ярлыки в меню «Пуск» и на рабочем столе. Настройки и сейвы останутся на месте."));
+            card.Children.Add(FormParts.Row(Idle(FormParts.Command("Установить на этот компьютер", () => { if (Leave()) host.Install(desktopShortcut: true); }))));
+        }
+
+        card = FormParts.Card(tab, "Настройки целиком");
+        var tools = new List<Button>();
+        if (host.Script.HasConfig) tools.Add(Idle(FormParts.Command("Перенести из скрипта…", () => AppHost.Start(Import()))));
+        tools.Add(FormParts.Command("Открыть файл настроек", () => host.OpenFile(host.Paths.SettingsFile)));
+        tools.Add(FormParts.Command("Сбросить все настройки", ResetAll));
+        card.Children.Add(FormParts.Row([.. tools]));
     }
 
     // ---- действия ----
@@ -145,7 +204,7 @@ sealed class SettingsPage : UserControl
     void Load(Settings settings)
     {
         loading = true;
-        foreach (var (load, _) in fields) load(settings);
+        foreach (var field in fields) field.Load(settings);
         loading = false;
         Dirty = false;
         error.Text = "";
@@ -167,10 +226,11 @@ sealed class SettingsPage : UserControl
     }
 
     /// <summary>Значения с экрана. Неизвестные экрану поля берутся из файла.</summary>
-    Settings Collect()
+    Settings Collect(TabItem? only = null)
     {
         var settings = host.LoadSettings();
-        foreach (var (_, store) in fields) store(settings);
+        foreach (var field in fields)
+            if (only is null || field.Tab == only) field.Store(settings);
         return settings;
     }
 
@@ -182,6 +242,24 @@ sealed class SettingsPage : UserControl
             throw new LauncherException($"Файл игры не найден: {config.GameExe}");
         return config;
     }
+
+    /// <summary>Открывает вкладку с ошибкой: виновата та, чьи значения не проходят проверку сами по себе.</summary>
+    void ShowError(Exception problem)
+    {
+        error.Text = problem.Message;
+        foreach (TabItem tab in tabs.Items)
+        {
+            try { Validate(Collect(tab)); }
+            catch (Exception ex) when (IsInvalid(ex))
+            {
+                if (ex.Message != problem.Message) continue;
+                tabs.SelectedItem = tab;
+                return;
+            }
+        }
+    }
+
+    static bool IsInvalid(Exception ex) => AppHost.IsExpected(ex) || ex is FormatException;
 
     internal async Task<bool> Save()
     {
@@ -198,9 +276,9 @@ sealed class SettingsPage : UserControl
             Load(settings);
             return true;
         }
-        catch (Exception ex) when (AppHost.IsExpected(ex) || ex is FormatException)
+        catch (Exception ex) when (IsInvalid(ex))
         {
-            error.Text = ex.Message;
+            ShowError(ex);
             return false;
         }
     }
@@ -257,7 +335,7 @@ sealed class SettingsPage : UserControl
             host.SaveSettings(settings);
             Load(settings);
         }
-        catch (Exception ex) when (AppHost.IsExpected(ex) || ex is FormatException)
+        catch (Exception ex) when (IsInvalid(ex))
         {
             AppDialog.Tell(host.Window, failure, ex.Message);
         }
@@ -292,13 +370,13 @@ sealed class SettingsPage : UserControl
     void ResetAll()
     {
         if (AppDialog.Ask(host.Window, "Сбросить все настройки?",
-                "Поля вернутся к исходным значениям. Сейвы и папки не изменятся. Чтобы сброс подействовал, нажми «Сохранить».",
+                "Поля на всех вкладках вернутся к исходным значениям. Сейвы и папки не изменятся. Чтобы сброс подействовал, нажми «Сохранить».",
                 null, "Сбросить", "Отмена") != 0) return;
         var defaults = new Settings();
         // Игру пришлось бы искать заново, а «по умолчанию» для неё не бывает.
         defaults.Folders.GameExe = gameExe.Text;
         loading = true;
-        foreach (var (load, _) in fields) load(defaults);
+        foreach (var field in fields) field.Load(defaults);
         loading = false;
         Changed();
     }
@@ -320,11 +398,11 @@ sealed class SettingsPage : UserControl
         }
     }
 
-    void ChooseGame()
+    internal static void ChooseGame(AppHost host, TextBox box)
     {
         var dialog = new OpenFileDialog { Title = "Файл игры", Filter = "Программы (*.exe)|*.exe", FileName = "SnowRunner.exe" };
-        if (Path.GetDirectoryName(gameExe.Text) is { Length: > 0 } folder && Directory.Exists(folder)) dialog.InitialDirectory = folder;
-        if (dialog.ShowDialog(host.Window) == true) gameExe.Text = dialog.FileName;
+        if (Path.GetDirectoryName(box.Text) is { Length: > 0 } folder && Directory.Exists(folder)) dialog.InitialDirectory = folder;
+        if (dialog.ShowDialog(host.Window) == true) box.Text = dialog.FileName;
     }
 
     void OpenParent(string file)
@@ -352,111 +430,62 @@ sealed class SettingsPage : UserControl
 
     // ---- поля ----
 
-    StackPanel Card(string title)
-    {
-        var panel = new StackPanel();
-        panel.Children.Add(AppDialog.Styled("CardTitle", title));
-        var card = new Border { Child = panel };
-        card.SetResourceReference(StyleProperty, "Card");
-        content.Children.Add(card);
-        return panel;
-    }
-
-    static WrapPanel Row(params Button[] buttons)
-    {
-        var row = new WrapPanel { Margin = new Thickness(0, 8, 0, 0) };
-        foreach (var button in buttons)
-        {
-            button.Margin = new Thickness(0, 0, 8, 8);
-            row.Children.Add(button);
-        }
-        return row;
-    }
-
-    static Button Command(string text, Action action)
-    {
-        var button = new Button { Content = text };
-        button.Click += (_, _) => action();
-        return button;
-    }
-
     Button Idle(Button button)
     {
         idleOnly.Add(button);
         return button;
     }
 
-    static void Label(Panel card, string title, string? hint)
-    {
-        var label = AppDialog.Styled("Text", title);
-        label.Margin = new Thickness(0, 10, 0, 0);
-        card.Children.Add(label);
-        if (hint is not null) card.Children.Add(AppDialog.Styled("Secondary", hint));
-    }
+    void Bind(Action<Settings> load, Action<Settings> store) => fields.Add(new(current, load, store));
 
     TextBox Text(Panel card, string title, string? hint, Func<Settings, string?> get, Action<Settings, string?> set, params Button[] buttons)
     {
-        Label(card, title, hint);
-        var box = new TextBox { Margin = new Thickness(0, 4, 0, 0) };
-        AutomationProperties.SetName(box, title);
+        var box = FormParts.Field(card, title, hint, new TextBox(), buttons);
         box.TextChanged += (_, _) => Changed();
-        card.Children.Add(box);
-        if (buttons.Length > 0)
-        {
-            foreach (var button in buttons) AutomationProperties.SetName(button, $"{title}: {button.Content}");
-            card.Children.Add(Row(buttons));
-        }
-        fields.Add((x => box.Text = get(x) ?? "", x => set(x, string.IsNullOrWhiteSpace(box.Text) ? null : box.Text.Trim())));
+        Bind(x => box.Text = get(x) ?? "", x => set(x, string.IsNullOrWhiteSpace(box.Text) ? null : box.Text.Trim()));
         return box;
     }
 
     /// <summary>В настройки папка по умолчанию записывается пустой: тогда она верна и в другом профиле.</summary>
-    TextBox Folder(Panel card, string title, string? hint, string standard, Func<Settings, string?> get, Action<Settings, string?> set)
+    void Folder(Panel card, string title, string? hint, string standard, Func<Settings, string?> get, Action<Settings, string?> set)
     {
         TextBox box = null!;
-        var reset = Command("По умолчанию", () => box.Text = standard);
+        var reset = FormParts.Command("По умолчанию", () => box.Text = standard);
         box = Text(card, title, hint, x => get(x) ?? standard,
             (x, v) => set(x, v is null || v.TrimEnd('\\').Equals(standard, StringComparison.OrdinalIgnoreCase) ? null : v),
-            Command("Изменить…", () =>
+            FormParts.Command("Изменить…", () =>
             {
                 var dialog = new OpenFolderDialog { Title = title };
                 if (Directory.Exists(box.Text)) dialog.InitialDirectory = box.Text;
                 if (dialog.ShowDialog(host.Window) == true) box.Text = dialog.FolderName;
             }),
-            Command("Открыть", () => host.OpenFolder(box.Text)), reset);
+            FormParts.Command("Открыть", () => host.OpenFolder(box.Text)), reset);
         box.TextChanged += (_, _) => reset.IsEnabled = !box.Text.Equals(standard, StringComparison.OrdinalIgnoreCase);
         folders.Add((box, standard));
-        return box;
     }
 
-    void Number(Panel card, string title, Func<Settings, int> get, Action<Settings, int> set)
+    void Number(Panel card, string title, string? hint, Func<Settings, int> get, Action<Settings, int> set)
     {
-        Label(card, title, null);
-        var box = new TextBox { Margin = new Thickness(0, 4, 0, 0), Width = 120, HorizontalAlignment = HorizontalAlignment.Left };
-        AutomationProperties.SetName(box, title);
+        var box = FormParts.Field(card, title, hint, new TextBox { Width = 120, HorizontalAlignment = HorizontalAlignment.Left });
         box.TextChanged += (_, _) => Changed();
-        card.Children.Add(box);
-        fields.Add((x => box.Text = get(x).ToString(), x => set(x, int.TryParse(box.Text, out var value)
+        Bind(x => box.Text = get(x).ToString(), x => set(x, int.TryParse(box.Text, out var value)
             ? value
-            : throw new FormatException($"«{title}»: нужно целое число."))));
+            : throw new FormatException($"«{title}»: нужно целое число.")));
     }
 
     void Check(Panel card, string title, Func<Settings, bool> get, Action<Settings, bool> set)
     {
-        var box = new CheckBox { Content = title, Margin = new Thickness(0, 8, 0, 0) };
+        var box = new CheckBox { Content = title, Margin = new Thickness(0, 6, 0, 6) };
         box.Click += (_, _) => Changed();
         card.Children.Add(box);
-        fields.Add((x => box.IsChecked = get(x), x => set(x, box.IsChecked == true)));
+        Bind(x => box.IsChecked = get(x), x => set(x, box.IsChecked == true));
     }
 
     void Choice<T>(Panel card, string title, Func<Settings, T> get, Action<Settings, T> set, params (T Value, string Text)[] options) where T : struct
     {
-        Label(card, title, null);
-        var box = new ComboBox { Margin = new Thickness(0, 4, 0, 0), MinWidth = 260, HorizontalAlignment = HorizontalAlignment.Left };
-        AutomationProperties.SetName(box, title);
+        var box = FormParts.Field(card, title, null, new ComboBox { MinWidth = 260, HorizontalAlignment = HorizontalAlignment.Left });
         foreach (var (_, text) in options) box.Items.Add(text);
         box.SelectionChanged += (_, _) => Changed();
-        card.Children.Add(box);
-        fields.Add((x => box.SelectedIndex = Array.FindIndex(options, o => o.Value.Equals(get(x))), x => set(x, options[box.SelectedIndex].Value)));
+        Bind(x => box.SelectedIndex = Array.FindIndex(options, o => o.Value.Equals(get(x))), x => set(x, options[box.SelectedIndex].Value));
     }
 }

@@ -96,6 +96,10 @@ public enum CleanupMode { Full, Quick }
 
 public enum AppTheme { System, Light, Dark }
 
+public enum GameWindow { Tray, Minimize, Keep }
+
+public enum AfterGame { Show, Tray, Exit }
+
 public enum UpdateChannel { Stable, Preview, Off }
 
 public sealed class AppSettings
@@ -105,6 +109,17 @@ public sealed class AppSettings
 
     /// <summary>Скачивать найденное обновление сразу. Установка всегда ждёт выхода или перезапуска.</summary>
     public bool DownloadUpdates { get; set; } = true;
+
+    /// <summary>Куда деть окно, пока идёт игра.</summary>
+    public GameWindow DuringGame { get; set; } = GameWindow.Tray;
+    public AfterGame AfterGame { get; set; } = AfterGame.Show;
+
+    /// <summary>Крестик прячет окно в область уведомлений, а не завершает программу.</summary>
+    public bool CloseToTray { get; set; }
+    public bool Notifications { get; set; } = true;
+
+    /// <summary>Предлагать установку, если программа запущена из случайной папки.</summary>
+    public bool OfferInstall { get; set; } = true;
 }
 
 public sealed class HistorySettings

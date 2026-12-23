@@ -17,10 +17,12 @@ sealed class UpdateController(UpdateService? service)
     public string? Version => found?.Display;
 
     /// <summary>Из папки разработки обновлять нечего: рядом с программой лежат её отдельные библиотеки.</summary>
+    internal static bool IsDevelopment => File.Exists(Path.Combine(Path.GetDirectoryName(Environment.ProcessPath!)!, "SnowDepot.dll"));
+
     public static UpdateController Create(AppPaths paths)
     {
         var exe = Environment.ProcessPath!;
-        if (File.Exists(Path.Combine(Path.GetDirectoryName(exe)!, "SnowDepot.dll"))) return new(null);
+        if (IsDevelopment) return new(null);
         var service = new UpdateService(paths, exe, App.CurrentVersion, UpdateTransfer.CreateDefault());
         service.CleanUp();
         return new(service);

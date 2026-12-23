@@ -5,11 +5,13 @@ using System.Windows;
 
 namespace SnowDepot.App;
 
-public partial class App : Application
+public partial class App : System.Windows.Application
 {
     Mutex? single;
     EventWaitHandle? signal;
     RegisteredWaitHandle? listener;
+    Tray? tray;
+    PowerGuard? power;
 
     /// <summary>WPF запускает OnStartup сам, как только создан объект App. Тестам настоящее окно не нужно.</summary>
     internal static bool SkipStartup { get; set; }
@@ -36,10 +38,19 @@ public partial class App : Application
             return;
         }
 
+        // Установленная копия открывается, когда скачанная уже закрылась.
+        if (e.Args is ["--wait", var previous, ..] && int.TryParse(previous, out var id0)) WaitFor(id0);
+
         // Одно окно на пользователя: повторный запуск показывает уже открытое.
         var id = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(paths.DataRoot.ToUpperInvariant())))[..16];
         signal = new EventWaitHandle(false, EventResetMode.AutoReset, $@"Local\SnowDepot-Show-{id}");
         single = new Mutex(true, $@"Local\SnowDepot-{id}", out var first);
+        if (e.Args is ["--uninstall", ..])
+        {
+            Uninstall(paths, first);
+            Shutdown();
+            return;
+        }
         if (!first)
         {
             signal.Set();
@@ -48,26 +59,61 @@ public partial class App : Application
         }
 
         var host = new AppHost(paths, UpdateController.Create(paths));
+        try { host.Setup.RefreshRegistration(); }
+        catch (Exception ex) when (AppHost.IsExpected(ex) || ex is System.Security.SecurityException) { /* Повторится при следующем запуске. */ }
         AppHost.ApplyTheme(host.LoadSettings().App.Theme);
         var window = new MainWindow(host);
         MainWindow = window;
+        tray = new Tray(host);
+        host.Tray = tray;
+        power = new PowerGuard(host, window);
         listener = ThreadPool.RegisterWaitForSingleObject(signal, (_, _) => Dispatcher.BeginInvoke(window.BringForward), null, Timeout.Infinite, false);
         DispatcherUnhandledException += (_, x) =>
         {
             x.Handled = true;
-            AppDialog.Tell(window, "Непредвиденная ошибка", x.Exception.Message);
+            if (AppDialog.Ask(window, "Непредвиденная ошибка", x.Exception.Message, null, "Закрыть", "Отчёт об ошибке") == 1)
+                host.Report(x.Exception.ToString(), null);
         };
-        // Windows покажет, что программа занята, и даст отменить выключение.
+        // Второй рубеж к PowerGuard: этот запрос WPF получает на своё служебное окно.
         SessionEnding += (_, x) => x.Cancel = host.Busy;
         window.Show();
     }
 
     protected override void OnExit(ExitEventArgs e)
     {
+        tray?.Dispose();
+        power?.Dispose();
         listener?.Unregister(null);
         signal?.Dispose();
         single?.Dispose();
         base.OnExit(e);
+    }
+
+    static void WaitFor(int id)
+    {
+        try
+        {
+            using var process = System.Diagnostics.Process.GetProcessById(id);
+            process.WaitForExit(15000);
+        }
+        catch (ArgumentException) { /* Уже завершён. */ }
+    }
+
+    static void Uninstall(AppPaths paths, bool alone)
+    {
+        var setup = new Installation(InstallLocations.Default(paths), Environment.ProcessPath!);
+        AppHost.ApplyTheme(new AppHost(paths, new UpdateController(null)).LoadSettings().App.Theme);
+        if (!alone || File.Exists(paths.SessionRecordFile))
+        {
+            AppDialog.Tell(null, "Пока нельзя удалить", alone
+                ? "Прошлая игра не завершена. Открой SnowDepot и восстанови её, иначе сыгранное может потеряться."
+                : "Сначала закрой SnowDepot.");
+            return;
+        }
+        if (AppDialog.Ask(null, "Удалить SnowDepot?",
+                $"Настройки и сейвы останутся в папке {paths.DataRoot}. Если они не нужны, удали её сам.", null, "Удалить", "Отмена") != 0) return;
+        try { setup.Uninstall(); }
+        catch (Exception ex) when (AppHost.IsExpected(ex)) { AppDialog.Tell(null, "Не удалось удалить", ex.Message); }
     }
 
     static void InstallUpdate(AppPaths paths, int parent, string name, bool restart)

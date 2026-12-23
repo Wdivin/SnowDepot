@@ -7,7 +7,7 @@ using SnowDepot.App;
 
 namespace SnowDepot.Tests;
 
-public sealed class WindowTests
+public sealed partial class WindowTests
 {
     /// <summary>Окно над изолированным профилем. Диалоги отвечают заранее заданными кнопками.</summary>
     sealed class Screen : IDisposable
@@ -18,7 +18,14 @@ public sealed class WindowTests
         public readonly List<AppDialog> Dialogs = [];
         readonly Queue<string> answers = [];
 
-        public Screen(Sandbox box, params string[] answers)
+        public readonly FakeTray Tray = new();
+        public readonly List<string> Opened = [];
+        public string? Copied;
+        readonly PowerGuard power;
+
+        public Screen(Sandbox box, params string[] answers) : this(box, null, answers) { }
+
+        public Screen(Sandbox box, UpdateController? updates, string[] answers)
         {
             Box = box;
             foreach (var answer in answers) this.answers.Enqueue(answer);
@@ -33,9 +40,26 @@ public sealed class WindowTests
                     ? texts.IndexOf(answer)
                     : throw new Xunit.Sdk.XunitException($"Нет кнопки «{answer}» в «{dialog.Title}»: {string.Join(", ", texts)}");
             };
-            Host = new AppHost(box.Paths, new UpdateController(null)) { Quiet = true };
+            Host = new AppHost(box.Paths, updates ?? new UpdateController(null))
+            {
+                Quiet = true,
+                Tray = Tray,
+                Setup = new Installation(new InstallLocations(Path.Combine(box.Root, "Programs"), Path.Combine(box.Root, "Start"),
+                    Path.Combine(box.Root, "Desktop"), @"Software\SnowDepot-tests-" + Path.GetFileName(box.Root)), box.GameExe),
+                OpenUrl = Opened.Add,
+                CopyText = text => Copied = text,
+                StartInstalled = Opened.Add,
+            };
             Window = new MainWindow(Host);
+            power = new PowerGuard(Host, Window);
             UiThread.ShowHidden(Window);
+        }
+
+        public async Task OpenSettings(string tab)
+        {
+            Host.Go("settings");
+            await Until(() => All<TabControl>().Any(), "вкладки");
+            Tab(tab);
         }
 
         public void Answer(string text) => answers.Enqueue(text);
@@ -54,9 +78,20 @@ public sealed class WindowTests
             }
         }
 
+        public void Tab(string name)
+        {
+            var tabs = All<TabControl>().Single();
+            tabs.SelectedItem = tabs.Items.Cast<TabItem>().Single(x => (string)x.Header == name);
+            Window.UpdateLayout();
+        }
+
         public bool Shows(string text) => All<TextBlock>().Any(x => x.Text.Contains(text));
         public Button? FindButton(string text) => All<Button>().FirstOrDefault(x => x.Content as string == text);
-        public TextBox Field(string name) => All<TextBox>().Single(x => AutomationProperties.GetName(x) == name);
+        public TextBox Field(string name)
+        {
+            Window.UpdateLayout();
+            return All<TextBox>().Single(x => AutomationProperties.GetName(x) == name);
+        }
 
         public async Task Click(string text)
         {
@@ -80,7 +115,8 @@ public sealed class WindowTests
             // Незаконченная операция держит файлы профиля.
             Assert.False(Host.Busy);
             if (Window.CurrentPage is SettingsPage { Dirty: true }) answers.Enqueue("Не сохранять");
-            Window.Close();
+            Host.Exit();
+            power.Dispose();
             AppDialog.Override = null;
             Assert.Empty(answers);
         }
@@ -99,13 +135,15 @@ public sealed class WindowTests
         File.WriteAllText(box.HoldFile, "");
         await screen.Click("Играть");
         await screen.Until(() => screen.Shows("Игра запущена"), "запуск игры");
+
+        // На время игры окно прячется, а закрыть его нельзя.
+        Assert.False(screen.Window.IsVisible);
+        screen.Host.Exit();
+        Assert.True(screen.Host.Busy);
+        Assert.Contains(screen.Tray.Messages, x => x.Contains("продолжает работать"));
+        screen.Window.Show();
         await UiThread.Shot(screen.Window, "game");
         Assert.False(screen.FindButton("Играть")!.IsEnabled);
-
-        // Во время игры окно не закрывается.
-        screen.Answer("Понятно");
-        screen.Window.Close();
-        Assert.True(screen.Window.IsVisible);
 
         File.Delete(box.HoldFile);
         await screen.Until(() => screen.Shows("Совпадают с сервером."), "конец игры");
@@ -187,7 +225,7 @@ public sealed class WindowTests
     });
 
     [Fact]
-    public Task Script_is_imported_from_the_home_page() => UiThread.Run(async () =>
+    public Task Script_is_imported_by_the_wizard() => UiThread.Run(async () =>
     {
         using var box = new Sandbox();
         var script = new ScriptImport(box.Paths);
@@ -199,7 +237,9 @@ public sealed class WindowTests
         await screen.Until(() => screen.Shows("Найден Snowrunner-Starter"), "предложение");
         await UiThread.Shot(screen.Window, "import");
         await screen.Click("Перенести");
-        await screen.Until(() => screen.Shows("Совпадают с сервером."), "перенос");
+        await screen.Until(() => screen.Shows("Всё готово"), "перенос");
+        await screen.Click("На главную");
+        await screen.Until(() => screen.Shows("Совпадают с сервером."), "главная");
         await ShotDialog(screen.Dialogs[0], "dialog-import");
         Assert.True(Directory.Exists(Path.Combine(script.Repository, ".git")));
         Assert.Equal(box.GameExe, Settings.Load(box.Paths.SettingsFile).Folders.GameExe);
@@ -210,18 +250,20 @@ public sealed class WindowTests
     {
         using var box = new Sandbox();
         using var screen = new Screen(box);
-        screen.Host.Go("settings");
-        await screen.Until(() => screen.Shows("Адрес: "), "адрес сервера");
-        await UiThread.Shot(screen.Window, "settings");
+        await screen.OpenSettings("История");
         Assert.False(screen.FindButton("Сохранить")!.IsEnabled);
 
         var count = screen.Field("Сжимать, когда снимков станет");
         count.Text = "много";
+        screen.Tab("Окно");
         Assert.False(await screen.Settings.Save());
         Assert.True(screen.Shows("нужно целое число"));
+        // Вкладка с ошибкой открывается сама.
+        Assert.Equal("История", screen.Host.SettingsTab);
         count.Text = "1";
         Assert.False(await screen.Settings.Save());
         count.Text = "5";
+        screen.Tab("Папки");
         var logs = screen.Field("Логи");
         logs.Text = Path.Combine(box.Root, "MyLogs");
         Assert.True(await screen.Settings.Save());
@@ -238,8 +280,7 @@ public sealed class WindowTests
     {
         using var box = new Sandbox();
         using var screen = new Screen(box, "Отмена", "Сохранить");
-        screen.Host.Go("settings");
-        await screen.Until(() => screen.Shows("Адрес: "), "адрес сервера");
+        await screen.OpenSettings("История");
         screen.Field("Подпись снимков").Text = "Другая";
         screen.Host.Go("home");
         Assert.True(screen.Settings.Dirty);
@@ -253,9 +294,9 @@ public sealed class WindowTests
     {
         using var box = new Sandbox();
         using var screen = new Screen(box, "Отмена", "Скопировать");
-        screen.Host.Go("settings");
-        await screen.Until(() => screen.Shows("Адрес: "), "адрес сервера");
+        await screen.OpenSettings("Сервер");
         var target = Path.Combine(box.Root, "moved");
+        screen.Tab("Папки");
         screen.Field("Личный репозиторий").Text = target;
         Assert.False(await screen.Settings.Save());
         Assert.True(await screen.Settings.Save());
@@ -268,8 +309,8 @@ public sealed class WindowTests
     {
         using var box = new Sandbox();
         using var screen = new Screen(box, "Сбросить");
-        screen.Host.Go("settings");
-        await screen.Until(() => screen.Shows("Адрес: "), "адрес сервера");
+        await screen.OpenSettings("Сервер");
+        screen.Tab("Сервис");
         await screen.Click("Сбросить все настройки");
         Assert.Equal("Integration", Settings.Load(box.Paths.SettingsFile).Git.CommitMessage);
         Assert.True(await screen.Settings.Save());
@@ -282,7 +323,7 @@ public sealed class WindowTests
     {
         using var box = new Sandbox();
         using var screen = new Screen(box, "Понятно");
-        screen.Host.Go("settings");
+        await screen.OpenSettings("Сервис");
         await screen.Click("Проверить настройки");
         await screen.Until(() => screen.Dialogs.Count == 1 && !screen.Host.Busy, "результат");
         Assert.Equal("Всё готово к игре", screen.Dialogs[0].Title);
@@ -296,8 +337,7 @@ public sealed class WindowTests
         using var box = new Sandbox();
         File.WriteAllText(box.Paths.SettingsFile, "{ \"SchemaVersion\": 99 }");
         using var screen = new Screen(box);
-        screen.Host.Go("settings");
-        await screen.Until(() => screen.All<TextBox>().Any(), "поля");
+        await screen.OpenSettings("Игра");
         screen.Field("Файл игры").Text = box.GameExe;
         Assert.True(await screen.Settings.Save());
         Assert.Contains("99", File.ReadAllText(box.Paths.SettingsFile + ".bad"));

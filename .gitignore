@@ -1,0 +1,20 @@
+**/bin/
+**/obj/
+.vs/
+.vscode/
+*.user
+TestResults/
+artifacts/
+# Ключи подписи и личные данные не публикуются
+.keys/
+*.pk8
+*.pem
+*.pfx
+settings.json
+session.json
+SavesRepo/
+Backups/
+Logs/
+*.log
+# Настройки инструментов
+.claude/

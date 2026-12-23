@@ -1,0 +1,6 @@
+* text=auto
+*.cs text
+*.md text
+*.yml text
+*.ico binary
+*.png binary

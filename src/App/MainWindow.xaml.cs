@@ -99,7 +99,12 @@ public sealed partial class MainWindow : Window
             return;
         }
         host.Updates.Cancel();
-        try { host.Updates.Install(restart); }
+        try
+        {
+            if (host.Updates.Install(restart) || !restart) return;
+            e.Cancel = true;
+            AppDialog.Tell(this, "Обновление отложено", "Сначала заверши или восстанови прошлую игру.");
+        }
         catch (Exception ex) { AppDialog.Tell(this, "Обновление не установлено", ex.Message); }
     }
 

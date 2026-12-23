@@ -1,0 +1,362 @@
+using System.Diagnostics;
+using System.Text.RegularExpressions;
+
+namespace SnowDepot;
+
+enum SyncResult { Equal, LocalAhead, RemoteAhead, Diverged, RemoteChosen, OfflineChosen, Offline }
+
+/// <summary>Личный репозиторий сохранений: проверка, синхронизация, запись снимков и сжатие истории.</summary>
+sealed partial class SaveRepository
+{
+    /// <summary>Отмечает локальные коммиты, сделанные без связи и ещё не отправленные. Общая со скриптом.</summary>
+    const string OfflineRef = "refs/srunner/offline";
+
+    readonly LauncherConfig config;
+    readonly LogWriter log;
+    readonly ILauncherUi ui;
+    readonly GitClient git;
+    readonly FileTree files;
+
+    public SaveRepository(LauncherConfig config, LogWriter log, ILauncherUi ui)
+    {
+        this.config = config;
+        this.log = log;
+        this.ui = ui;
+        git = new GitClient(config.Repository, config.Remote, config.NetworkTimeout, log);
+        files = new FileTree(log);
+    }
+
+    public string Root => config.Repository;
+    public string Saves => Path.Combine(Root, "remote");
+    string GitFolder => Path.Combine(Root, ".git");
+    string RemoteRef => $"refs/remotes/{config.Remote}/{config.Branch}";
+    string RemoteBranch => $"refs/heads/{config.Branch}";
+
+    /// <summary>
+    /// Вызывается до замены файлов серверным снимком. После неё оба HEAD равны, и повторное
+    /// восстановление уже не узнало бы, что выбран сервер.
+    /// </summary>
+    public Action? RemoteAccepted { get; set; }
+
+    public void Validate(bool checkServer)
+    {
+        if (!File.Exists(FileTree.RobocopyPath)) throw new LauncherException("Robocopy не найден.");
+        if (!Directory.Exists(Root)) throw new LauncherException($"Репозиторий не найден: {Root}");
+        if (!Directory.Exists(Saves)) throw new LauncherException($"Папка сейвов не найдена: {Saves}");
+        if (!Directory.Exists(GitFolder))
+            throw new LauncherException($"Ожидался обычный отдельный clone с каталогом '{GitFolder}'.");
+        if (git.Run("rev-parse", "--is-inside-work-tree") != "true")
+            throw new LauncherException($"Это не Git-репозиторий: {Root}");
+        var actual = PathGuard.Final(git.Run("rev-parse", "--show-toplevel"));
+        if (!actual.Equals(PathGuard.Final(Root), StringComparison.OrdinalIgnoreCase))
+            throw new LauncherException($"Нужен корень отдельного репозитория. Фактический корень: {actual}");
+        git.Run("check-ref-format", "--branch", config.Branch);
+        RequireBranch();
+        git.Run("rev-parse", "HEAD");
+        if (!git.Run("remote").Split('\n').Any(x => x.Trim() == config.Remote))
+            throw new LauncherException($"В репозитории нет remote '{config.Remote}'.");
+        if (checkServer)
+        {
+            git.RunNetwork("ls-remote", "--exit-code", "--heads", config.Remote, RemoteBranch);
+            log.Ok($"Ветка '{config.Remote}/{config.Branch}' на сервере доступна.");
+        }
+        foreach (var marker in new[] { "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-apply", "rebase-merge" })
+        {
+            if (Path.Exists(Path.Combine(GitFolder, marker)))
+                throw new LauncherException($"В репозитории обнаружена незавершённая Git-операция: {marker}");
+        }
+    }
+
+    void RequireBranch()
+    {
+        var current = git.Run("rev-parse", "--abbrev-ref", "HEAD");
+        if (current != config.Branch)
+            throw new LauncherException($"Текущая ветка '{current}', требуется '{config.Branch}'.");
+    }
+
+    public void ValidateIdentity()
+    {
+        var name = config.UserName ?? git.TryRun("config", "--get", "user.name");
+        var email = config.UserEmail ?? git.TryRun("config", "--get", "user.email");
+        if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(email))
+            throw new LauncherException("Не указаны имя и email для Git ни в настройках, ни в самом Git.");
+        log.Ok("Имя и email для Git указаны.");
+    }
+
+    public void ApplyGitConfig()
+    {
+        // Сейвы — непрозрачные байты, а Git for Windows по умолчанию меняет переводы строк.
+        git.Run("config", "core.autocrlf", "false");
+        if (config.UserName is not null) git.Run("config", "user.name", config.UserName);
+        if (config.UserEmail is not null) git.Run("config", "user.email", config.UserEmail);
+    }
+
+    public void ValidateSnapshot()
+    {
+        if (!FileTree.HasSaves(Saves))
+            throw new LauncherException($"В '{Saves}' не найдено ни одного файла сохранений *.cfg.");
+        log.Ok($"Снимок проверен: найдено файлов *.cfg — {FileTree.CountSaves(Saves)}.");
+    }
+
+    public void ValidateFreeSpace(string sharedParent, string? played = null)
+    {
+        const long reserve = 64L << 20;
+        var size = Math.Max(FileTree.Size(Saves), played is null ? 0 : FileTree.Size(played));
+        var gitSize = FileTree.Size(GitFolder);
+        var sharedFree = FileTree.FreeBytes(sharedParent);
+        var repositoryFree = FileTree.FreeBytes(Root);
+        var recommended = Math.Max(gitSize * 2, 512L << 20);
+
+        log.Info($"Размер сейвов: {FileTree.FormatBytes(size)}, размер .git: {FileTree.FormatBytes(gitSize)}.");
+        log.Info($"Свободно для общей папки: {FileTree.FormatBytes(sharedFree)}, для репозитория: {FileTree.FormatBytes(repositoryFree)}.");
+        if (sharedFree < size + reserve)
+            throw new LauncherException($"Недостаточно места для рабочей копии сейвов. Нужно не менее {FileTree.FormatBytes(size + reserve)}.");
+        if (repositoryFree < size + reserve)
+            throw new LauncherException($"Недостаточно места для сохранения сыгранных сейвов. Нужно не менее {FileTree.FormatBytes(size + reserve)}.");
+        if (repositoryFree < recommended)
+            log.Warn($"Для очистки Git желательно не менее {FileTree.FormatBytes(recommended)} свободного места.");
+    }
+
+    /// <summary>Синхронизация перед игрой или импортом. Без связи возвращает <see cref="SyncResult.Offline"/>.</summary>
+    public SyncResult Sync(bool askOffline)
+    {
+        try
+        {
+            var result = SyncWithServer();
+            ClearOfflineMark();
+            return result;
+        }
+        catch (GitException ex) when (ex.RemoteUnavailable) { /* Решение об игре офлайн ниже. */ }
+
+        log.Warn("Не удалось связаться с сервером.");
+        if (askOffline)
+        {
+            if (!ui.AskPlayOffline(CommitDate("HEAD")))
+                throw new LauncherException("Запуск отменён: нет связи с сервером.");
+            log.Info("Выбрана игра офлайн.");
+        }
+        UpdateOfflineMark();
+        return SyncResult.Offline;
+    }
+
+    SyncResult SyncWithServer()
+    {
+        git.RunNetwork("fetch", "--progress", "--no-auto-maintenance", "--prune", config.Remote, $"+{RemoteBranch}:{RemoteRef}");
+        RequireBranch();
+        var local = git.Run("rev-parse", "HEAD");
+        var server = git.Run("rev-parse", RemoteRef);
+        log.Info($"Локальный снимок: {local}; на сервере: {server}.");
+        if (local == server)
+        {
+            log.Ok("Личный репозиторий актуален.");
+            return SyncResult.Equal;
+        }
+
+        var counts = git.Run("rev-list", "--left-right", "--count", $"HEAD...{RemoteRef}")
+            .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).Select(int.Parse).ToArray();
+        var (ahead, behind) = (counts[0], counts[1]);
+        if (behind == 0)
+        {
+            log.Info($"На сервере нет новых сейвов, локальных снимков к отправке: {ahead}.");
+            git.RunNetwork("push", "--progress", config.Remote, $"{RemoteBranch}:{RemoteBranch}");
+            return SyncResult.LocalAhead;
+        }
+
+        var changed = Tree("HEAD") != Tree(RemoteRef);
+        if (ahead == 0)
+        {
+            log.Warn($"На сервере есть более новые сейвы (снимков: {behind}), локальные будут заменены.");
+            if (changed) RemoteAccepted?.Invoke();
+            ResetTo(server);
+            return SyncResult.RemoteAhead;
+        }
+
+        if (changed && HasOfflineMark()) return ResolveConflict(local, server);
+        if (changed)
+        {
+            log.Warn("Истории разошлись и содержат разные сейвы. Принимаю вариант с сервера.");
+            RemoteAccepted?.Invoke();
+        }
+        else
+        {
+            log.Info("История на сервере переписана, сами сейвы одинаковы. Принимаю историю с сервера.");
+        }
+        ResetTo(server);
+        return SyncResult.Diverged;
+    }
+
+    SyncResult ResolveConflict(string local, string server)
+    {
+        log.Warn("Есть офлайн-сейвы, но на сервере появились другие.");
+        var choice = ui.AskConflict(
+            new SnapshotInfo(server, CommitDate(server), git.Run("log", "-1", "--format=%s", server)),
+            new SnapshotInfo(local, CommitDate(local), config.ComputerName));
+
+        // Невыбранный вариант уходит в резервную ветку раньше, чем что-либо заменяется.
+        if (choice == ConflictChoice.Server)
+        {
+            log.Info("Выбраны сейвы с сервера.");
+            Backup(local, config.ComputerName);
+            RemoteAccepted?.Invoke();
+            ResetTo(server);
+            return SyncResult.RemoteChosen;
+        }
+
+        log.Info("Выбраны офлайн-сейвы.");
+        Backup(server, "server");
+        var commit = git.Run("commit-tree", $"{local}^{{tree}}", "-p", server, "-m", CommitMessage("[offline]"));
+        git.RunNetwork("push", "--progress", config.Remote, $"{commit}:{RemoteBranch}");
+        git.Run("reset", "--hard", commit);
+        return SyncResult.OfflineChosen;
+    }
+
+    void Backup(string commit, string owner)
+    {
+        // Имя зависит только от коммита, поэтому повтор после сбоя отправит ту же ветку.
+        var name = $"backup/{UnsafeName().Replace(owner, "_")}-{CommitDate(commit, "%Y-%m-%d_%H-%M")}-{commit[..7]}";
+        git.RunNetwork("push", "--progress", config.Remote, $"{commit}:refs/heads/{name}");
+        log.Ok($"Второй вариант сохранён в ветке {name}.");
+    }
+
+    void ResetTo(string commit)
+    {
+        if (git.Run("status", "--porcelain", "--ignored").Length > 0)
+            log.Warn("Несохранённые изменения в личном репозитории будут заменены вариантом с сервера.");
+        git.Run("reset", "--hard", commit);
+        git.Run("clean", "-fdx");
+    }
+
+    string Tree(string commit) => git.Run("rev-parse", $"{commit}^{{tree}}");
+
+    string CommitDate(string commit, string format = "%d.%m.%Y %H:%M") =>
+        git.Run("log", "-1", $"--date=format:{format}", "--format=%cd", commit);
+
+    string CommitMessage(string suffix) =>
+        $"{config.CommitMessage} [{config.ComputerName}] [{Environment.UserName}] [{DateTime.Now:yyyy-MM-dd_HH-mm-ss}] {suffix}".TrimEnd();
+
+    bool HasOfflineMark() => git.Run("for-each-ref", "--format=%(objectname)", OfflineRef).Length > 0;
+
+    /// <summary>Вызывать до fetch, пока ссылка на сервер ещё показывает отправленное.</summary>
+    void UpdateOfflineMark()
+    {
+        if (git.Run("rev-list", "--count", "HEAD", "--not", $"--remotes={config.Remote}") != "0")
+            git.Run("update-ref", OfflineRef, "HEAD");
+    }
+
+    void ClearOfflineMark()
+    {
+        if (HasOfflineMark()) git.Run("update-ref", "-d", OfflineRef);
+    }
+
+    /// <summary>Записывает сыгранные сейвы новым снимком и отправляет их.</summary>
+    public void Save(string source, bool offlineSession, string suffix = "")
+    {
+        files.Mirror(source, Saves);
+        var changed = git.Run("status", "--porcelain").Length > 0;
+        if (changed)
+        {
+            // Репозиторий выделен только под сейвы, поэтому добавляется всё.
+            git.Run("add", "-A");
+            git.Run("commit", "-m", CommitMessage(suffix));
+        }
+        else
+        {
+            log.Ok("Изменений сохранений нет.");
+        }
+
+        if (offlineSession)
+        {
+            // Состояние сервера при запуске игры было неизвестно, нужна полная синхронизация.
+            UpdateOfflineMark();
+            if (!HasOfflineMark()) return;
+            if (Sync(askOffline: false) == SyncResult.Offline)
+            {
+                log.Ok("Сейвы сохранены локально и будут отправлены при следующем запуске с интернетом.");
+                return;
+            }
+        }
+        else
+        {
+            if (!changed) return;
+            try
+            {
+                git.RunNetwork("push", "--progress", config.Remote, $"{RemoteBranch}:{RemoteBranch}");
+            }
+            catch (GitException ex) when (ex.RemoteUnavailable)
+            {
+                UpdateOfflineMark();
+                log.Warn("Связь пропала. Сейвы сохранены локально и будут отправлены при следующем запуске с интернетом.");
+                return;
+            }
+        }
+
+        var head = git.Run("rev-parse", "HEAD");
+        log.Ok($"Личные сохранения синхронизированы: {head}");
+        try
+        {
+            CompactHistory(head);
+        }
+        catch (GitException ex) when (ex.RemoteUnavailable)
+        {
+            log.Warn("Связь пропала, сжатие истории отложено.");
+        }
+    }
+
+    void CompactHistory(string expectedServerHead)
+    {
+        if (!config.Compact)
+        {
+            log.Info("Сжатие истории отключено.");
+            return;
+        }
+        var count = int.Parse(git.Run("rev-list", "--count", "HEAD"));
+        if (count < config.MaxSnapshots)
+        {
+            log.Info($"Сжатие не нужно: снимков {count} из {config.MaxSnapshots}.");
+            return;
+        }
+        if (git.Run("status", "--porcelain").Length > 0)
+            throw new LauncherException("Сжатие отменено: в репозитории есть незаписанные изменения.");
+
+        var kept = git.Run("rev-list", $"--max-count={config.MinSnapshots}", "--reverse", "HEAD")
+            .Split('\n').Select(x => x.Trim()).Where(x => Sha().IsMatch(x)).ToArray();
+        if (kept.Length != config.MinSnapshots)
+            throw new LauncherException($"Сжатие отменено: ожидалось снимков {config.MinSnapshots}, получено {kept.Length}.");
+
+        string? parent = null;
+        for (var i = 0; i < kept.Length; i++)
+        {
+            string[] link = parent is null ? [] : ["-p", parent];
+            parent = git.Run(["commit-tree", Tree(kept[i]), "-m", $"Save snapshot {i + 1} of {kept.Length}", .. link]);
+        }
+
+        var temporary = $"refs/srunner/compact/{Guid.NewGuid():N}";
+        git.Run("update-ref", temporary, parent!);
+        try
+        {
+            git.RunNetwork("push", "--progress", $"--force-with-lease={RemoteBranch}:{expectedServerHead}",
+                config.Remote, $"{parent}:{RemoteBranch}");
+            git.Run("update-ref", RemoteBranch, parent!, expectedServerHead);
+            git.Run("reset", "--hard", parent!);
+        }
+        finally
+        {
+            git.TryRun("update-ref", "-d", temporary);
+        }
+
+        var before = FileTree.Size(GitFolder);
+        log.Info($"Очистка Git началась, не закрывай приложение. Размер .git: {FileTree.FormatBytes(before)}.");
+        var watch = Stopwatch.StartNew();
+        git.Run("reflog", "expire", "--expire=now", "--all");
+        git.Run("gc", "--quiet", "--prune=now", "--aggressive");
+        log.Info($"Очистка завершена за {watch.Elapsed.TotalSeconds:0.0} сек.: " +
+            $"{FileTree.FormatBytes(before)} -> {FileTree.FormatBytes(FileTree.Size(GitFolder))}.");
+        log.Ok($"История сокращена, снимков: {config.MinSnapshots}.");
+    }
+
+    [GeneratedRegex("^([0-9a-f]{40}|[0-9a-f]{64})$")]
+    private static partial Regex Sha();
+
+    [GeneratedRegex("[^A-Za-z0-9_-]")]
+    private static partial Regex UnsafeName();
+}

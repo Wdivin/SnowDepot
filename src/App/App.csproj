@@ -16,6 +16,7 @@
   <ItemGroup>
     <ProjectReference Include="../Core/Core.csproj" />
     <Resource Include="SnowDepot.ico" />
+    <EmbeddedResource Include="../../LICENSE" LogicalName="SnowDepot.License" />
     <Using Remove="System.Windows.Forms" />
     <Using Remove="System.Drawing" />
     <InternalsVisibleTo Include="SnowDepot.UiTests" />

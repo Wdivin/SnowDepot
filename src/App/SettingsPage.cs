@@ -217,7 +217,7 @@ sealed class SettingsPage : UserControl
         }
         card.Children.Add(FormParts.Row(
             FormParts.Command("Страница проекта", () => host.OpenUrl(About.Project)),
-            FormParts.Command("Лицензия MIT", () => host.OpenUrl(About.License))));
+            FormParts.Command("Лицензия MIT", () => About.ShowLicense(host.Window))));
     }
 
     // ---- действия ----

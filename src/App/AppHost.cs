@@ -94,8 +94,13 @@ sealed class AppHost
     {
         if (Window is not { } window) return;
         if (!window.IsVisible) window.Show();
-        if (window.WindowState == WindowState.Minimized) window.WindowState = WindowState.Normal;
-        if (!Quiet) window.Activate();
+        // WindowState = Normal потерял бы разворот на весь экран, а Windows его помнит.
+        if (window.WindowState == WindowState.Minimized) NativeWindow.Restore(window);
+        NativeWindow.Lift(window);
+        // Вопрос не должен остаться под главным окном.
+        var dialog = Application.Current?.Windows.OfType<AppDialog>().LastOrDefault(x => x.IsVisible);
+        if (dialog is not null) NativeWindow.Lift(dialog);
+        if (!Quiet) (dialog ?? window).Activate();
     }
 
     /// <summary>Возвращает окно после игры. false — игра не запускалась.</summary>

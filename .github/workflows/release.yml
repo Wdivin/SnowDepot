@@ -65,6 +65,7 @@ jobs:
             if (!$item.isPrerelease -and [version]$item.tagName.TrimStart('v') -ge [version]$env:BASE_VERSION) { throw 'Increase the project version' }
             if ($revision -and $item.tagName -match '^v([0-9.]+)-rc\.([0-9]+)$' -and $Matches[1] -eq $env:BASE_VERSION -and [int]$Matches[2] -ge $revision) { throw 'Increase the RC number' }
           }
+          if (!(Test-Path "notes/v$env:BASE_VERSION.md")) { throw "Describe the release in notes/v$env:BASE_VERSION.md" }
           "TAG_NAME=$tag" >> $env:GITHUB_ENV
       - name: Build the signing tool
         run: dotnet build tools/Release/Release.csproj -c Release
@@ -77,7 +78,8 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           CHANNEL: ${{ inputs.channel }}
+          BASE_VERSION: ${{ needs.verify.outputs.version }}
         run: |
           [string[]]$flags = if ($env:CHANNEL -eq 'preview') { @('--prerelease', '--latest=false') } else { @('--latest') }
-          gh release create $env:TAG_NAME Releases/SnowDepot.exe Releases/release.json --target $env:GITHUB_SHA --title "SnowDepot $env:TAG_NAME" --generate-notes @flags
+          gh release create $env:TAG_NAME Releases/SnowDepot.exe Releases/release.json --target $env:GITHUB_SHA --title "SnowDepot $env:TAG_NAME" --notes-file "notes/v$env:BASE_VERSION.md" @flags
           if ($LASTEXITCODE -ne 0) { throw 'Publication failed' }

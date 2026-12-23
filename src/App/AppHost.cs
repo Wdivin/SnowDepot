@@ -12,6 +12,7 @@ sealed class AppHost
         Paths = paths;
         Updates = updates;
         Script = new ScriptImport(paths);
+        Setup = new Installation(InstallLocations.Default(paths), Environment.ProcessPath!);
         Ui = new WindowUi(System.Windows.Threading.Dispatcher.CurrentDispatcher, () => Window);
     }
 
@@ -20,6 +21,21 @@ sealed class AppHost
     public ScriptImport Script { get; }
     public WindowUi Ui { get; }
     public Window? Window { get; set; }
+
+    /// <summary>Установка на этот компьютер.</summary>
+    public Installation Setup { get; init; }
+
+    /// <summary>Значок в области уведомлений. В тестах его нет.</summary>
+    public ITray? Tray { get; set; }
+
+    /// <summary>Вкладка настроек, открытая последней.</summary>
+    public string? SettingsTab { get; set; }
+
+    // Действия за пределами программы. Тесты подменяют их, чтобы не трогать буфер обмена и браузер.
+    internal Action<string> OpenUrl { get; set; } = url => Process.Start(new ProcessStartInfo(url) { UseShellExecute = true })?.Dispose();
+    internal Action<string> CopyText { get; set; } = text => Clipboard.SetDataObject(text, copy: true);
+    internal Action<string> StartInstalled { get; set; } = exe =>
+        Process.Start(new ProcessStartInfo(exe) { UseShellExecute = false, ArgumentList = { "--wait", Environment.ProcessId.ToString() } })?.Dispose();
 
     public bool Busy { get; private set; }
     public event Action? BusyChanged;
@@ -60,16 +76,108 @@ sealed class AppHost
     /// <summary>В тестах окно не должно перехватывать фокус.</summary>
     internal bool Quiet { get; set; }
 
+    bool gameStarted;
+
     public void HideForGame()
     {
-        if (!Quiet && Window is { } window) window.WindowState = WindowState.Minimized;
+        gameStarted = true;
+        if (Window is not { } window) return;
+        switch (LoadSettings().App.DuringGame)
+        {
+            case GameWindow.Tray when Tray is not null: window.Hide(); break;
+            case GameWindow.Keep: break;
+            default: window.WindowState = WindowState.Minimized; break;
+        }
     }
 
-    public void ShowAfterGame()
+    public void ShowWindow()
     {
-        if (Quiet || Window is not { WindowState: WindowState.Minimized } window) return;
-        window.WindowState = WindowState.Normal;
-        window.Activate();
+        if (Window is not { } window) return;
+        if (!window.IsVisible) window.Show();
+        if (window.WindowState == WindowState.Minimized) window.WindowState = WindowState.Normal;
+        if (!Quiet) window.Activate();
+    }
+
+    /// <summary>Возвращает окно после игры. false — игра не запускалась.</summary>
+    public bool EndGame(bool success)
+    {
+        if (!gameStarted) return false;
+        gameStarted = false;
+        if (!success || LoadSettings().App.AfterGame == AfterGame.Show) ShowWindow();
+        return true;
+    }
+
+    public void AnnounceGame(bool sent)
+    {
+        Notify("Игра завершена", sent
+            ? "Сейвы сохранены и отправлены на сервер."
+            : "Сейвы сохранены на этом компьютере и отправятся при следующем запуске с интернетом.");
+        if (LoadSettings().App.AfterGame == AfterGame.Exit) Exit();
+    }
+
+    public event Action? PlayRequested;
+    public void Play() => PlayRequested?.Invoke();
+
+    public void Notify(string title, string text)
+    {
+        if (LoadSettings().App.Notifications) Tray?.Notify(title, text);
+    }
+
+    /// <summary>true, когда программа действительно завершается, а не прячется.</summary>
+    public bool Exiting { get; private set; }
+
+    public void Exit()
+    {
+        Exiting = true;
+        Window?.Close();
+        // Закрытие могли отменить: идёт игра или не сохранены настройки.
+        Exiting = false;
+    }
+
+    /// <summary>Ставит программу и открывает её с нового места. Текущая копия закрывается.</summary>
+    public void Install(bool desktopShortcut)
+    {
+        if (Busy) return;
+        string exe;
+        try { exe = Setup.Install(desktopShortcut); }
+        catch (Exception ex) when (IsExpected(ex))
+        {
+            AppDialog.Tell(Window, "Установка не удалась", ex.Message);
+            return;
+        }
+        if (!Setup.RunsInstalled)
+        {
+            StartInstalled(exe);
+            Exit();
+        }
+    }
+
+    public bool CanInstall => Updates.Supported && !Setup.RunsInstalled;
+
+    /// <summary>Показывает готовый отчёт. Отправляет его только сам пользователь.</summary>
+    public void Report(string? error, string? logFile)
+    {
+        var report = ErrorReport.Build(Paths, error, logFile);
+        var box = new System.Windows.Controls.TextBox
+        {
+            Text = report, IsReadOnly = true, TextWrapping = TextWrapping.Wrap, MaxHeight = 320,
+            VerticalScrollBarVisibility = System.Windows.Controls.ScrollBarVisibility.Auto,
+            Margin = new Thickness(0, 12, 0, 0), FontSize = 12,
+        };
+        System.Windows.Automation.AutomationProperties.SetName(box, "Текст отчёта");
+        var choice = AppDialog.Ask(Window, "Отчёт об ошибке",
+            "Имена, адреса и пути заменены. Проверь текст перед отправкой: сообщения на GitHub видят все.",
+            box, "Скопировать и открыть GitHub", "Скопировать", "Закрыть");
+        if (choice is not (0 or 1)) return;
+        try
+        {
+            CopyText(report);
+            if (choice == 0) OpenUrl(ErrorReport.IssuesPage);
+        }
+        catch (Exception ex) when (ex is System.Runtime.InteropServices.ExternalException or System.ComponentModel.Win32Exception)
+        {
+            AppDialog.Tell(Window, "Не удалось скопировать", ex.Message);
+        }
     }
 
     /// <summary>Запуск без ожидания. Непредвиденная ошибка попадёт в общий обработчик, а не потеряется.</summary>
@@ -93,7 +201,7 @@ sealed class AppHost
     }
 
     /// <summary>Переносит настройки и репозиторий скрипта. Папка скрипта не меняется.</summary>
-    public async Task ImportFromScript()
+    public async Task ImportFromScript(AppSettings? app = null)
     {
         Settings imported;
         LauncherConfig config;
@@ -101,7 +209,7 @@ sealed class AppHost
         try
         {
             imported = await Task.Run(Script.ReadSettings);
-            imported.App = LoadSettings().App;
+            imported.App = app ?? LoadSettings().App;
             config = LauncherConfig.Resolve(imported, Paths);
             copy = Script.HasRepository && !HasRepository(config.Repository);
         }

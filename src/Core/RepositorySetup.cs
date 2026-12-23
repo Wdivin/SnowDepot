@@ -35,9 +35,7 @@ public sealed class RepositorySetup(AppPaths paths, ILauncherUi ui)
     /// <summary>Загружает репозиторий с сервера.</summary>
     public void Clone(string address, LauncherConfig target)
     {
-        address = address.Trim();
-        if (address.Length == 0 || address.StartsWith('-'))
-            throw new LauncherException("Укажи адрес репозитория.");
+        address = CheckAddress(address);
         using var hold = SessionLock.Acquire(paths);
         RequireNoSession(target);
         RequireTarget(target);
@@ -45,15 +43,66 @@ public sealed class RepositorySetup(AppPaths paths, ILauncherUi ui)
         {
             Directory.CreateDirectory(folder);
             // Преобразование строк отключается до первой записи файлов на диск.
-            new GitClient(folder, target.Remote, SignInTime, log).RunNetworkDirect(
-                "clone", "--progress", "--config", "core.autocrlf=false", "--origin", target.Remote,
-                "--branch", target.Branch, "--", address, ".");
+            try
+            {
+                new GitClient(folder, target.Remote, SignInTime, log).RunNetworkDirect(
+                    "clone", "--progress", "--config", "core.autocrlf=false", "--origin", target.Remote,
+                    "--branch", target.Branch, "--", address, ".");
+            }
+            catch (GitException ex) { throw Unreachable(ex); }
         });
         var repository = new SaveRepository(target, log, ui);
         repository.Validate(checkServer: false);
         repository.ValidateSnapshot();
         log.Ok("Личный репозиторий загружен.");
     }
+
+    /// <summary>
+    /// Первый репозиторий игрока: сейвы берутся из общей папки игры и отправляются на пустой сервер.
+    /// </summary>
+    public void Create(string address, LauncherConfig target)
+    {
+        address = CheckAddress(address);
+        using var hold = SessionLock.Acquire(paths);
+        RequireNoSession(target);
+        RequireTarget(target);
+        if (SessionFiles.IsRunning(target.GameProcessName)) throw new LauncherException("Сначала закрой SnowRunner.");
+        if (!Directory.Exists(target.SharedSaves) || !FileTree.HasSaves(target.SharedSaves))
+            throw new LauncherException($"В папке игры пока нет сохранений: {target.SharedSaves}");
+
+        Place(target.Repository, folder =>
+        {
+            Directory.CreateDirectory(folder);
+            var git = new GitClient(folder, target.Remote, SignInTime, log);
+            git.Run("init", "--quiet", "-b", target.Branch);
+            git.Run("remote", "add", target.Remote, address);
+            string heads;
+            try { heads = git.RunNetworkDirect("ls-remote", "--heads", target.Remote); }
+            catch (GitException ex) { throw Unreachable(ex); }
+            if (heads.Length > 0)
+                throw new LauncherException("Репозиторий на сервере не пустой. Если в нём твои сейвы, выбери загрузку с сервера, иначе создай новый пустой репозиторий.");
+
+            var repository = new SaveRepository(target with { Repository = folder }, log, ui);
+            repository.ApplyGitConfig();
+            repository.ValidateIdentity();
+            new FileTree(log).Mirror(target.SharedSaves, repository.Saves);
+            repository.CommitAll();
+            try { git.RunNetworkDirect("push", "--progress", "--set-upstream", target.Remote, target.Branch); }
+            catch (GitException ex) { throw Unreachable(ex); }
+        });
+        new SaveRepository(target, log, ui).Validate(checkServer: false);
+        log.Ok("Личный репозиторий создан, сейвы отправлены.");
+    }
+
+    static string CheckAddress(string address)
+    {
+        address = address.Trim();
+        if (address.Length == 0 || address.StartsWith('-')) throw new LauncherException("Укажи адрес репозитория.");
+        return address;
+    }
+
+    static LauncherException Unreachable(GitException ex) =>
+        new("Сервер не принял запрос. Проверь адрес репозитория, ветку, интернет и вход в аккаунт. Подробности в журнале.", ex);
 
     void RequireNoSession(LauncherConfig target)
     {

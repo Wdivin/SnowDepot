@@ -1,0 +1,229 @@
+using System.IO;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+
+namespace SnowDepot.App;
+
+/// <summary>
+/// Мастер первого запуска. Настройки записываются только на последнем шаге, когда репозиторий уже на месте,
+/// поэтому прерванный мастер ничего не портит.
+/// </summary>
+sealed class SetupPage : UserControl
+{
+    readonly AppHost host;
+    readonly Settings settings;
+    readonly StackPanel content = new() { Margin = new Thickness(24, 20, 24, 24), MaxWidth = 760 };
+    readonly TextBlock error = AppDialog.Styled("ErrorText", "");
+    readonly ProgressBar progress = new() { IsIndeterminate = true, Visibility = Visibility.Collapsed, Margin = new Thickness(0, 0, 0, 8) };
+    readonly Stack<Action> back = [];
+    Action step = null!;
+
+    public SetupPage(AppHost host)
+    {
+        this.host = host;
+        settings = host.LoadSettings();
+        Content = new ScrollViewer { Content = content, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Focusable = false };
+        AutomationProperties.SetLiveSetting(error, AutomationLiveSetting.Assertive);
+        Open(host.CanInstall ? Install : Source);
+    }
+
+    // ---- переходы ----
+
+    void Open(Action next)
+    {
+        step = next;
+        content.Children.Clear();
+        error.Text = "";
+        next();
+    }
+
+    void Next(Action next)
+    {
+        back.Push(step);
+        Open(next);
+    }
+
+    StackPanel Page(string title, string text)
+    {
+        content.Children.Add(AppDialog.Styled("PageTitle", title));
+        var card = FormParts.Card(content);
+        var intro = AppDialog.Styled("Text", text);
+        intro.Margin = new Thickness(0, 0, 0, 8);
+        card.Children.Add(intro);
+        return card;
+    }
+
+    void Buttons(params Button[] buttons)
+    {
+        error.Margin = new Thickness(0, 0, 0, 8);
+        content.Children.Add(error);
+        content.Children.Add(progress);
+        var row = buttons.ToList();
+        if (back.Count > 0) row.Add(FormParts.Command("Назад", () => Open(back.Pop())));
+        content.Children.Add(FormParts.Row([.. row]));
+    }
+
+    /// <summary>Долгое действие шага. Ошибка остаётся на шаге, введённое не теряется.</summary>
+    async Task Attempt(Func<Task> action)
+    {
+        error.Text = "";
+        IsEnabled = false;
+        progress.Visibility = Visibility.Visible;
+        try { await action(); }
+        catch (Exception ex) when (AppHost.IsExpected(ex)) { error.Text = ex.Message; }
+        finally
+        {
+            IsEnabled = true;
+            progress.Visibility = Visibility.Collapsed;
+        }
+    }
+
+    // ---- шаги ----
+
+    void Install()
+    {
+        var card = Page("Добро пожаловать в SnowDepot",
+            "Программа хранит твои сейвы SnowRunner отдельно от чужих и переносит их между компьютерами. " +
+            "Сначала её лучше установить: появятся ярлыки, а скачанный файл можно будет удалить.");
+        var shortcut = new CheckBox { Content = "Ярлык на рабочем столе", IsChecked = true, Margin = new Thickness(0, 4, 0, 0) };
+        card.Children.Add(shortcut);
+        Buttons(FormParts.Command("Установить", () => host.Install(shortcut.IsChecked == true), accent: true),
+            FormParts.Command("Не устанавливать", () => { settings.App.OfferInstall = false; Next(Source); }));
+    }
+
+    void Source()
+    {
+        if (!host.Script.HasConfig)
+        {
+            Git();
+            return;
+        }
+        Page("Найден Snowrunner-Starter", "Можно перенести из скрипта настройки и личный репозиторий. Его папка останется как есть.");
+        Buttons(FormParts.Command("Перенести", () => AppHost.Start(Attempt(Import)), accent: true), FormParts.Command("Настроить заново", () => Next(Git)));
+    }
+
+    async Task Import()
+    {
+        var before = File.Exists(host.Paths.SettingsFile);
+        await host.ImportFromScript(settings.App);
+        if (!before && File.Exists(host.Paths.SettingsFile)) Next(Done);
+    }
+
+    void Git()
+    {
+        var git = GitEnvironment.Read();
+        if (git.Version is null)
+        {
+            Page("Нужен Git", "Он бесплатно хранит и передаёт сейвы. Установи его с настройками по умолчанию и вернись сюда.");
+            Buttons(FormParts.Command("Открыть сайт Git", () => host.OpenUrl(GitEnvironment.DownloadPage), accent: true),
+                FormParts.Command("Проверить снова", () => Open(Git)));
+            return;
+        }
+        var card = Page("Подпись сейвов", $"Git {git.Version} найден. По этой подписи видно, с какого компьютера сейв.");
+        var computer = FormParts.Field(card, "Название этого компьютера", null, new TextBox { Text = settings.Git.ComputerName ?? Environment.MachineName });
+        var name = FormParts.Field(card, "Имя", null, new TextBox { Text = settings.Git.UserName ?? git.UserName ?? "" });
+        var email = FormParts.Field(card, "Почта", "Видна тем, у кого есть доступ к репозиторию", new TextBox { Text = settings.Git.UserEmail ?? git.UserEmail ?? "" });
+        Buttons(FormParts.Command("Далее", () =>
+        {
+            if (string.IsNullOrWhiteSpace(name.Text) || string.IsNullOrWhiteSpace(email.Text))
+            {
+                error.Text = "Укажи имя и почту: без них Git не сохраняет снимки.";
+                return;
+            }
+            settings.Git.ComputerName = Own(computer.Text, Environment.MachineName);
+            settings.Git.UserName = Own(name.Text, git.UserName);
+            settings.Git.UserEmail = Own(email.Text, git.UserEmail);
+            Next(Game);
+        }, accent: true));
+
+        // Совпадающее с Windows или Git не записывается: изменится там — изменится и здесь.
+        static string? Own(string value, string? common) => value.Trim() == common || value.Trim().Length == 0 ? null : value.Trim();
+    }
+
+    void Game()
+    {
+        var card = Page("Где игра?", "Выбери сам файл игры, а не ярлык или программу запуска. Обычно это SnowRunner.exe в папке Sources\\Bin.");
+        TextBox exe = null!;
+        exe = FormParts.Field(card, "Файл игры", null, new TextBox { Text = settings.Folders.GameExe ?? GameLocator.FromRunningGame() ?? "" },
+            FormParts.Command("Выбрать…", () => SettingsPage.ChooseGame(host, exe)));
+        Buttons(FormParts.Command("Далее", () =>
+        {
+            if (!File.Exists(exe.Text.Trim()))
+            {
+                error.Text = "Такого файла нет.";
+                return;
+            }
+            settings.Folders.GameExe = exe.Text.Trim();
+            Next(Saves);
+        }, accent: true));
+    }
+
+    void Saves()
+    {
+        var config = LauncherConfig.Resolve(settings, host.Paths);
+        if (AppHost.HasRepository(config.Repository))
+        {
+            Page("Сейвы уже здесь", $"Личный репозиторий найден в папке {config.Repository}.");
+            Buttons(FormParts.Command("Использовать его", Finish, accent: true));
+            return;
+        }
+        var card = Page("Где твои сейвы?",
+            "Сейвы хранятся в личном репозитории. Подойдёт бесплатный закрытый (private) репозиторий на GitHub. " +
+            "Если нужен вход в аккаунт, Git откроет своё окно.");
+        var load = new RadioButton { Content = "Они уже в репозитории: загрузить на этот компьютер", IsChecked = true, GroupName = "saves" };
+        var create = new RadioButton
+        {
+            Content = "Репозиторий новый и пустой: отправить в него сейвы игры с этого компьютера",
+            GroupName = "saves", Margin = new Thickness(0, 8, 0, 8),
+        };
+        card.Children.Add(load);
+        card.Children.Add(create);
+        var address = FormParts.Field(card, "Адрес репозитория", "Например, https://github.com/имя/saves.git", new TextBox());
+        var branch = FormParts.Field(card, "Ветка", null, new TextBox { Text = settings.Git.Branch });
+        Buttons(FormParts.Command("Далее", () => AppHost.Start(Attempt(async () =>
+        {
+            settings.Git.Branch = branch.Text;
+            var target = LauncherConfig.Resolve(settings, host.Paths);
+            var (url, fresh) = (address.Text, create.IsChecked == true);
+            await host.Run(() =>
+            {
+                var setup = new RepositorySetup(host.Paths, host.Ui);
+                if (fresh) setup.Create(url, target);
+                else setup.Clone(url, target);
+                return true;
+            });
+            Finish();
+        })), accent: true), FormParts.Command("Создать репозиторий на GitHub", () => host.OpenUrl("https://github.com/new")));
+    }
+
+    void Finish()
+    {
+        host.SaveSettings(settings);
+        // Возвращаться некуда: настройки уже записаны.
+        back.Clear();
+        Open(Done);
+    }
+
+    void Done()
+    {
+        back.Clear();
+        var card = Page("Проверяю настройки…", "");
+        AppHost.Start(Check((TextBlock)content.Children[0], (TextBlock)card.Children[0]));
+    }
+
+    async Task Check(TextBlock title, TextBlock text)
+    {
+        var launcher = new Launcher(host.Paths, host.Ui);
+        var result = await host.Run(launcher.Check);
+        var success = result == LauncherResult.Success;
+        title.Text = success ? "Всё готово" : "Осталось исправить";
+        text.Text = success
+            ? "Запускай игру кнопкой «Играть» в SnowDepot. После выхода из игры сейвы сохранятся и отправятся сами."
+            : result == LauncherResult.RecoveryRequired
+                ? "Прошлая игра не завершена. Восстановить её можно на главной."
+                : launcher.LastError ?? "Подробности в журнале.";
+        Buttons(FormParts.Command("На главную", () => host.Go("home"), accent: true),
+            FormParts.Command("Открыть настройки", () => host.Go("settings")));
+    }
+}

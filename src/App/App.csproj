@@ -2,6 +2,8 @@
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <UseWPF>true</UseWPF>
+    <!-- Нужен только значок в области уведомлений. -->
+    <UseWindowsForms>true</UseWindowsForms>
     <AssemblyName>SnowDepot</AssemblyName>
     <RootNamespace>SnowDepot.App</RootNamespace>
     <ApplicationManifest>app.manifest</ApplicationManifest>
@@ -14,6 +16,8 @@
   <ItemGroup>
     <ProjectReference Include="../Core/Core.csproj" />
     <Resource Include="SnowDepot.ico" />
+    <Using Remove="System.Windows.Forms" />
+    <Using Remove="System.Drawing" />
     <InternalsVisibleTo Include="SnowDepot.UiTests" />
   </ItemGroup>
 </Project>

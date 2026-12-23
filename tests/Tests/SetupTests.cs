@@ -122,6 +122,51 @@ public sealed class SetupTests
         Assert.Equal("1", box.ServerSave);
     }
 
+    static LauncherConfig Fresh(Sandbox box, out string server)
+    {
+        server = Path.Combine(box.Root, "empty.git");
+        Sandbox.Git(box.Root, "init", "--quiet", "--bare", server);
+        return Config(box, "created");
+    }
+
+    [Fact]
+    public void First_repository_is_created_from_the_game()
+    {
+        using var box = new Sandbox();
+        var target = Fresh(box, out var server);
+        File.WriteAllBytes(Path.Combine(box.Shared, "save.cfg"), "5\r\n\n"u8.ToArray());
+        new RepositorySetup(box.Paths, new SilentUi()).Create(server, target);
+
+        Assert.Equal(Sandbox.Git(server, "rev-parse", "main"), Sandbox.Git(target.Repository, "rev-parse", "HEAD"));
+        Assert.Equal("5\r\n\n"u8.ToArray(), File.ReadAllBytes(Path.Combine(target.Repository, "remote", "save.cfg")));
+        Assert.Equal("original", File.ReadAllText(box.OtherUserFile));
+        box.SaveSettings();
+        box.Run("play");
+        Assert.Equal("6", Sandbox.Git(server, "show", "main:remote/save.cfg"));
+    }
+
+    [Fact]
+    public void Used_server_is_not_overwritten_by_a_new_repository()
+    {
+        using var box = new Sandbox();
+        File.WriteAllText(Path.Combine(box.Shared, "save.cfg"), "5");
+        var target = Config(box, "created");
+        Assert.Contains("не пустой", Assert.Throws<LauncherException>(() => new RepositorySetup(box.Paths, new SilentUi()).Create(box.Server, target)).Message);
+        Assert.Equal("0", box.ServerSave);
+        Assert.False(Directory.Exists(target.Repository));
+    }
+
+    [Fact]
+    public void Repository_needs_game_saves()
+    {
+        using var box = new Sandbox();
+        var target = Fresh(box, out var server);
+        Directory.Delete(box.Shared, recursive: true);
+        Directory.CreateDirectory(box.Shared);
+        Assert.Throws<LauncherException>(() => new RepositorySetup(box.Paths, new SilentUi()).Create(server, target));
+        Assert.Empty(Sandbox.Git(server, "for-each-ref"));
+    }
+
     [Theory]
     [InlineData("")]
     [InlineData("--upload-pack=calc")]

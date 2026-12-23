@@ -1,3 +1,4 @@
+using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 
@@ -47,11 +48,21 @@ public sealed partial class LogPage : UserControl
         Lines.ScrollToEnd();
     }
 
-    void OnOpenFolder(object sender, RoutedEventArgs e)
+    /// <summary>Последний лог, даже если он остался от прошлого запуска программы.</summary>
+    void OnReport(object sender, RoutedEventArgs e)
     {
-        string folder;
-        try { folder = LauncherConfig.Resolve(host.LoadSettings(), host.Paths).Logs; }
-        catch (LauncherException) { folder = host.Paths.DefaultLogs; }
-        host.OpenFolder(folder);
+        var folder = LogFolder();
+        var last = Directory.Exists(folder)
+            ? new DirectoryInfo(folder).GetFiles("SnowDepot_*.log").MaxBy(x => x.LastWriteTimeUtc)?.FullName
+            : null;
+        host.Report(null, last);
+    }
+
+    void OnOpenFolder(object sender, RoutedEventArgs e) => host.OpenFolder(LogFolder());
+
+    string LogFolder()
+    {
+        try { return LauncherConfig.Resolve(host.LoadSettings(), host.Paths).Logs; }
+        catch (LauncherException) { return host.Paths.DefaultLogs; }
     }
 }

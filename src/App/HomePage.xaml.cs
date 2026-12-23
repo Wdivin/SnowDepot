@@ -19,13 +19,14 @@ public sealed partial class HomePage : UserControl
     }
 
     /// <summary>Локальное состояние показывается сразу, ответ сервера приходит следом.</summary>
-    internal async Task Refresh()
+    internal async Task<ServerState?> Refresh()
     {
-        if (host.Busy) return;
+        if (host.Busy) return null;
         var id = ++request;
         RefreshButton.IsEnabled = false;
+        ServerState? state = null;
         var overview = await Task.Run(() => Overview.Read(host.Paths));
-        if (id != request || host.Busy) return;
+        if (id != request || host.Busy) return null;
         Show(overview);
         if (overview.State == OverviewState.Ready)
         {
@@ -33,7 +34,8 @@ public sealed partial class HomePage : UserControl
             string text;
             try
             {
-                text = await Task.Run(overview.ReadServer) switch
+                state = await Task.Run(overview.ReadServer);
+                text = state switch
                 {
                     ServerState.Synchronized => "Совпадают с сервером.",
                     ServerState.Unsent => "Есть неотправленные сейвы. Они отправятся при следующем запуске игры.",
@@ -42,10 +44,11 @@ public sealed partial class HomePage : UserControl
                 };
             }
             catch (Exception ex) when (AppHost.IsExpected(ex)) { text = ex.Message; }
-            if (id != request) return;
+            if (id != request) return state;
             ServerText.Text = text;
         }
         RefreshButton.IsEnabled = true;
+        return state;
     }
 
     void Show(Overview overview)
@@ -64,13 +67,8 @@ public sealed partial class HomePage : UserControl
 
         switch (overview.State)
         {
-            case OverviewState.NotConfigured when host.Script.HasConfig:
-                Notice("Найден Snowrunner-Starter", "Настройки и личный репозиторий можно перенести из скрипта. Его папка останется как есть.",
-                    ("Перенести", () => AppHost.Start(Import())), ("Настроить вручную", () => host.Go("settings")));
-                break;
             case OverviewState.NotConfigured:
-                Notice("Нужна настройка", "Укажи файл игры и загрузи личный репозиторий с сейвами.",
-                    ("Открыть настройки", () => host.Go("settings")));
+                Notice("Нужна настройка", "Несколько шагов, и можно играть.", ("Начать настройку", () => host.Go("setup")));
                 break;
             case OverviewState.Problem:
                 Notice("Пока нельзя играть", overview.Message!,
@@ -82,6 +80,10 @@ public sealed partial class HomePage : UserControl
             case OverviewState.Interrupted:
                 Notice("Прошлая игра не завершена", "Компьютер или SnowDepot выключились раньше времени. Сыгранное можно сохранить, а общую папку вернуть на место.",
                     ("Только восстановить", () => AppHost.Start(Execute(x => x.Recover()))));
+                break;
+            case OverviewState.Ready when host.CanInstall && host.LoadSettings().App.OfferInstall:
+                Notice("SnowDepot не установлен", "Установка создаст ярлык в меню «Пуск» и на рабочем столе. Настройки и сейвы останутся на месте, а этот файл можно будет удалить.",
+                    ("Установить", () => host.Install(desktopShortcut: true)), ("Оставить так", DeclineInstall));
                 break;
             default:
                 NoticeCard.Visibility = Visibility.Collapsed;
@@ -103,12 +105,11 @@ public sealed partial class HomePage : UserControl
         NoticeCard.Visibility = Visibility.Visible;
     }
 
-    async Task Import()
+    void DeclineInstall()
     {
-        ProgressTitle.Text = "Переношу репозиторий";
-        ProgressText.Text = "";
-        await host.ImportFromScript();
-        await Refresh();
+        var settings = host.LoadSettings();
+        settings.App.OfferInstall = false;
+        host.SaveSettings(settings);
     }
 
     void OnRefresh(object sender, RoutedEventArgs e) => AppHost.Start(Refresh());
@@ -122,14 +123,18 @@ public sealed partial class HomePage : UserControl
             ProgressText.Text = "";
             var launcher = new Launcher(host.Paths, host.Ui);
             var result = await host.Run(() => action(launcher));
-            host.ShowAfterGame();
-            await Refresh();
-            if (result == LauncherResult.Success || launcher.Canceled) return;
+            var success = result == LauncherResult.Success;
+            var played = host.EndGame(success);
+            var state = await Refresh();
+            if (played && success) host.AnnounceGame(sent: state is ServerState.Synchronized or ServerState.NewerOnServer);
+            if (success || launcher.Canceled) return;
 
-            string[] buttons = launcher.LogFile is null ? ["Повторить", "Закрыть"] : ["Повторить", "Закрыть", "Открыть лог"];
+            host.ShowWindow();
+            string[] buttons = launcher.LogFile is null ? ["Повторить", "Закрыть"] : ["Повторить", "Закрыть", "Открыть лог", "Отчёт об ошибке"];
             var choice = AppDialog.Ask(host.Window, "Не получилось",
                 launcher.LastError ?? "Подробности в журнале.", null, buttons);
             if (choice == 2) host.OpenFile(launcher.LogFile!);
+            if (choice == 3) host.Report(launcher.LastError, launcher.LogFile);
             if (choice != 0) return;
         }
     }
@@ -146,18 +151,19 @@ public sealed partial class HomePage : UserControl
 
     void ShowStep(LauncherStep step)
     {
-        (ProgressTitle.Text, ProgressText.Text) = step switch
-        {
-            LauncherStep.Recover => ("Восстанавливаю прошлую игру", "Общая папка сейвов возвращается на место."),
-            LauncherStep.Sync => ("Сверяю сейвы с сервером", ""),
-            LauncherStep.Prepare => ("Подготавливаю сейвы", ""),
-            LauncherStep.Game => ("Игра запущена", "Когда выйдешь из игры, сейвы сохранятся сами. Не закрывай SnowDepot."),
-            LauncherStep.Save => ("Сохраняю прогресс", "Не выключай компьютер."),
-            LauncherStep.Upload => ("Отправляю сейвы на сервер", ""),
-            _ => ("Сжимаю историю", "Осталось немного."),
-        };
-        if (step == LauncherStep.Game) host.HideForGame();
+        (ProgressTitle.Text, ProgressText.Text) = Describe(step);
     }
+
+    public static (string Title, string Text) Describe(LauncherStep step) => step switch
+    {
+        LauncherStep.Recover => ("Восстанавливаю прошлую игру", "Общая папка сейвов возвращается на место."),
+        LauncherStep.Sync => ("Сверяю сейвы с сервером", ""),
+        LauncherStep.Prepare => ("Подготавливаю сейвы", ""),
+        LauncherStep.Game => ("Игра запущена", "Когда выйдешь из игры, сейвы сохранятся сами. Не закрывай SnowDepot."),
+        LauncherStep.Save => ("Сохраняю прогресс", "Не выключай компьютер."),
+        LauncherStep.Upload => ("Отправляю сейвы на сервер", ""),
+        _ => ("Сжимаю историю", "Осталось немного."),
+    };
 
     static Visibility Visible(bool value) => value ? Visibility.Visible : Visibility.Collapsed;
 }

@@ -21,7 +21,7 @@ public sealed class RepositorySetup(AppPaths paths, ILauncherUi ui)
         var origin = new SaveRepository(from, log, ui);
         origin.Validate(checkServer: false);
         origin.ValidateSnapshot();
-        if (origin.HasUnsentWork() || origin.LocalProfiles().Any(x => new SaveRepository(from.ForProfile(x), log, ui).UnsentSnapshots().Count > 0))
+        if (origin.HasUnsentWork() || !origin.IsLocal && origin.LocalProfiles().Any(x => new SaveRepository(from.ForProfile(x), log, ui).UnsentSnapshots().Count > 0))
             throw new LauncherException("В исходном репозитории есть неотправленные сейвы. Сначала отправь их: " +
                 "запусти игру прежним способом с интернетом и дождись завершения.");
         var size = FileTree.Size(source);
@@ -80,7 +80,7 @@ public sealed class RepositorySetup(AppPaths paths, ILauncherUi ui)
     }
 
     /// <summary>Ветки сервера и та из них, которая там считается основной.</summary>
-    static (HashSet<string> Heads, string? Usual) ReadHeads(GitClient git, string remote)
+    internal static (HashSet<string> Heads, string? Usual) ReadHeads(GitClient git, string remote)
     {
         const string root = "refs/heads/";
         var heads = new HashSet<string>();
@@ -113,7 +113,7 @@ public sealed class RepositorySetup(AppPaths paths, ILauncherUi ui)
         RequireNoSession(target);
         RequireTarget(target);
         if (SessionFiles.IsRunning(target.GameProcessName)) throw new LauncherException("Сначала закрой SnowRunner.");
-        if (!Directory.Exists(target.SharedSaves) || !FileTree.HasSaves(target.SharedSaves))
+        if (!HasGameSaves(target))
             throw new LauncherException($"В папке игры пока нет сохранений: {target.SharedSaves}");
 
         Place(target.Repository, folder =>
@@ -142,14 +142,54 @@ public sealed class RepositorySetup(AppPaths paths, ILauncherUi ui)
         log.Ok("Личный репозиторий создан, сейвы отправлены.");
     }
 
-    static string CheckAddress(string address)
+    /// <summary>
+    /// Репозиторий без сервера: сейвы игры становятся первым профилем. Если их ещё нет, он начнётся с новой игры.
+    /// </summary>
+    public void CreateLocal(LauncherConfig target)
+    {
+        using var hold = SessionLock.Acquire(paths);
+        RequireNoSession(target);
+        RequireTarget(target);
+        if (SessionFiles.IsRunning(target.GameProcessName)) throw new LauncherException("Сначала закрой SnowRunner.");
+        // Если с папкой копий что-то не так, лучше узнать об этом сразу.
+        Directory.CreateDirectory(target.Backups);
+
+        Place(target.Repository, folder =>
+        {
+            Directory.CreateDirectory(folder);
+            var git = new GitClient(folder, target.Remote, target.NetworkTimeout, log);
+            var id = ProfileStore.NewId();
+            var created = target.ForProfile(id) with { Repository = folder };
+            git.Run("init", "--quiet", "-b", created.Branch);
+            git.Run("config", SaveRepository.LocalKey, "true");
+            var repository = new SaveRepository(created, log, ui);
+            repository.ApplyGitConfig();
+            if (HasGameSaves(target)) new FileTree(log).Mirror(target.SharedSaves, repository.Saves);
+            else
+            {
+                Directory.CreateDirectory(repository.Saves);
+                File.WriteAllText(Path.Combine(repository.Saves, SaveRepository.NewGameFile), "");
+            }
+            repository.CommitAll();
+            var names = new ProfileNames();
+            names.Separate(id);
+            new ProfileStore(paths, created, log).WriteLocal(names);
+        });
+        new SaveRepository(target.ForRepository(target.Repository), log, ui).Validate(checkServer: false);
+        log.Ok("Личный репозиторий создан.");
+    }
+
+    /// <summary>Есть ли сейвы в папке игры.</summary>
+    public static bool HasGameSaves(LauncherConfig target) => Directory.Exists(target.SharedSaves) && FileTree.HasSaves(target.SharedSaves);
+
+    internal static string CheckAddress(string address)
     {
         address = address.Trim();
         if (address.Length == 0 || address.StartsWith('-')) throw new LauncherException("Укажи адрес репозитория.");
         return address;
     }
 
-    static LauncherException Unreachable(GitException ex) =>
+    internal static LauncherException Unreachable(GitException ex) =>
         new("Сервер не принял запрос. Проверь адрес репозитория, интернет и вход в аккаунт. Подробности в журнале.", ex);
 
     void RequireNoSession(LauncherConfig target)

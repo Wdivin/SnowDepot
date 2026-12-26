@@ -23,6 +23,9 @@ sealed class SettingsPage : UserControl
     readonly List<Control> idleOnly = [];
     readonly TextBlock updateText = AppDialog.Styled("Secondary", "");
     readonly StackPanel separate = new();
+    readonly WrapPanel load;
+    readonly WrapPanel connect;
+    readonly WrapPanel disconnect;
     readonly TextBlock address = AppDialog.Styled("Secondary", "");
     TabItem current = null!;
     TextBox gameExe = null!;
@@ -33,6 +36,10 @@ sealed class SettingsPage : UserControl
         this.host = host;
         save = FormParts.Command("Сохранить", () => AppHost.Start(Save()), accent: true);
         revert = FormParts.Command("Отменить изменения", () => Load(host.LoadSettings()));
+        load = FormParts.Row(Idle(FormParts.Command("Загрузить с сервера…", () => AppHost.Start(Clone()))),
+            Idle(FormParts.Command("Скопировать из папки…", () => AppHost.Start(CopyRepository()))));
+        connect = FormParts.Row(Idle(FormParts.Command("Подключить GitHub…", () => AppHost.Start(ChangeServer(ServerDialogs.Connect)))));
+        disconnect = FormParts.Row(Idle(FormParts.Command("Отключить GitHub…", () => AppHost.Start(ChangeServer(ServerDialogs.Disconnect)))));
         BuildGame(Tab("Игра"));
         BuildFolders(Tab("Папки"));
         BuildServer(Tab("Сервер"));
@@ -134,8 +141,9 @@ sealed class SettingsPage : UserControl
     {
         var card = FormParts.Card(tab, "Репозиторий с сейвами");
         card.Children.Add(address);
-        card.Children.Add(FormParts.Row(Idle(FormParts.Command("Загрузить с сервера…", () => AppHost.Start(Clone()))),
-            Idle(FormParts.Command("Скопировать из папки…", () => AppHost.Start(CopyRepository())))));
+        card.Children.Add(load);
+        card.Children.Add(connect);
+        card.Children.Add(disconnect);
         separate.Children.Add(AppDialog.Styled("Secondary", "Первый профиль лежит в ветке main. Его можно перенести в свою, как у остальных."));
         separate.Children.Add(FormParts.Row(Idle(FormParts.Command("Перенести из main…", () => AppHost.Start(Separate())))));
         separate.Margin = new Thickness(0, 12, 0, 0);
@@ -244,22 +252,35 @@ sealed class SettingsPage : UserControl
         await ShowAddress(host.LoadSettings());
     }
 
+    /// <summary>Подключение могло записать подпись, поэтому поля читаются заново.</summary>
+    async Task ChangeServer(Func<AppHost, Task> action)
+    {
+        if (!Leave()) return;
+        await action(host);
+        Load(host.LoadSettings());
+    }
+
     async Task ShowAddress(Settings settings)
     {
-        var inMain = false;
+        var (inMain, onlyHere, exists) = (false, false, false);
         string? value = null;
         try
         {
             var config = LauncherConfig.Resolve(settings, host.Paths);
             if (AppHost.HasRepository(config.Repository))
             {
-                value = await Task.Run(new Overview(OverviewState.Ready, null, null, config).ReadServerAddress);
+                exists = true;
+                (onlyHere, value) = await Task.Run(() => Overview.ReadServer(config));
                 inMain = (await Task.Run(() => Overview.Read(host.Paths))).InMain;
             }
         }
         catch (LauncherException) { /* Ошибку покажет сохранение. */ }
         separate.Visibility = inMain ? Visibility.Visible : Visibility.Collapsed;
-        address.Text = value is null ? "Личный репозиторий ещё не загружен." : $"Адрес: {value}";
+        load.Visibility = onlyHere ? Visibility.Collapsed : Visibility.Visible;
+        connect.Visibility = onlyHere ? Visibility.Visible : Visibility.Collapsed;
+        disconnect.Visibility = exists && !onlyHere && !inMain ? Visibility.Visible : Visibility.Collapsed;
+        address.Text = onlyHere ? "Сейвы хранятся только на этом компьютере. С GitHub можно играть на нескольких компьютерах, а сейвы не пропадут при поломке диска."
+            : value is null ? "Личный репозиторий ещё не загружен." : $"Адрес: {value}";
     }
 
     /// <summary>Значения с экрана. Неизвестные экрану поля берутся из файла.</summary>
@@ -391,7 +412,7 @@ sealed class SettingsPage : UserControl
         var result = await host.Run(launcher.Check);
         AppDialog.Tell(host.Window, result == LauncherResult.Success ? "Всё готово к игре" : "Есть проблема", result switch
         {
-            LauncherResult.Success => "Игра, папки, личный репозиторий и сервер проверены.",
+            LauncherResult.Success => connect.Visibility == Visibility.Visible ? "Игра, папки и личный репозиторий проверены." : "Игра, папки, личный репозиторий и сервер проверены.",
             LauncherResult.RecoveryRequired => "Прошлая игра не завершена. Восстановить её можно на главной.",
             _ => launcher.LastError ?? "Подробности в журнале.",
         });

@@ -70,6 +70,10 @@ public sealed partial class HomePage : UserControl
             case OverviewState.NotConfigured:
                 Notice("Нужна настройка", "Несколько шагов, и можно играть.", ("Начать настройку", () => host.Go("setup")));
                 break;
+            case OverviewState.Problem when overview.GitMissing:
+                Notice("Нужен Git", $"{overview.Message} SnowDepot может скачать его сам ({host.Git.Package.SizeText}) и держать в своей папке.",
+                    ("Скачать Git", () => AppHost.Start(DownloadGit())), ("Проверить снова", () => AppHost.Start(Refresh())));
+                break;
             case OverviewState.Problem:
                 Notice("Пока нельзя играть", overview.Message!,
                     ("Открыть настройки", () => host.Go("settings")), ("Проверить снова", () => AppHost.Start(Refresh())));
@@ -110,6 +114,15 @@ public sealed partial class HomePage : UserControl
         NoticeCard.Visibility = Visibility.Visible;
     }
 
+    async Task DownloadGit()
+    {
+        if (host.Busy) return;
+        (ProgressTitle.Text, ProgressText.Text) = ("Скачиваю Git", "");
+        try { await host.DownloadGit(text => ProgressText.Text = text); }
+        catch (Exception ex) when (AppHost.IsExpected(ex)) { AppDialog.Tell(host.Window, "Git не скачан", ex.Message); }
+        await Refresh();
+    }
+
     async Task Separate()
     {
         if (await SeparateDialog.Run(host) is not null) await Refresh();
@@ -142,7 +155,7 @@ public sealed partial class HomePage : UserControl
             var success = result == LauncherResult.Success;
             var played = host.EndGame(success);
             var state = await Refresh();
-            if (played && success) host.AnnounceGame(sent: state is ServerState.Synchronized or ServerState.NewerOnServer);
+            if (played && success) host.AnnounceGame(state);
             if (success || launcher.Canceled) return;
 
             host.ShowWindow();
@@ -185,6 +198,7 @@ public sealed partial class HomePage : UserControl
         LauncherStep.Save => ("Сохраняю прогресс", "Не выключай компьютер."),
         LauncherStep.Upload => ("Отправляю сейвы на сервер", ""),
         LauncherStep.Separate => ("Переношу профиль в отдельную ветку", "Сейвы при этом не меняются."),
+        LauncherStep.Connect => ("Подключаю GitHub", "Отправляются все профили с историей. Первый раз это может занять несколько минут."),
         LauncherStep.Create => ("Создаю профиль", ""),
         LauncherStep.Download => ("Загружаю профиль с сервера", "Первый раз это может занять пару минут."),
         LauncherStep.Switch => ("Меняю профиль", ""),

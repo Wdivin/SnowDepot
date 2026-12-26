@@ -8,6 +8,7 @@ try
     Console.OutputEncoding = new UTF8Encoding(false);
     Console.InputEncoding = new UTF8Encoding(false);
     var paths = AppPaths.FromEnvironment();
+    PortableGit.Use(paths);
     var launcher = new Launcher(paths, new ConsoleUi());
     return args switch
     {

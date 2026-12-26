@@ -31,6 +31,9 @@ public sealed class AppPaths
     /// <summary>Имена профилей, прочитанные с сервера при последней проверке.</summary>
     public string ProfilesFile => Path.Combine(DataRoot, "profiles.json");
 
+    /// <summary>Git, который скачала сама программа.</summary>
+    public string PortableGit => Path.Combine(DataRoot, "Git");
+
     public string DefaultSharedSaves { get; }
     public string DefaultRepository => Path.Combine(DataRoot, "SavesRepo");
     public string DefaultBackups => Path.Combine(DataRoot, "Backups");

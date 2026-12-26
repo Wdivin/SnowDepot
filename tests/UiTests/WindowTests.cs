@@ -19,6 +19,7 @@ public sealed partial class WindowTests
         /// <summary>Действия игрока в следующем диалоге до нажатия кнопки.</summary>
         public Action<AppDialog>? Opening;
         readonly Queue<string> answers = [];
+        bool failed;
 
         public readonly FakeTray Tray = new();
         public readonly List<string> Opened = [];
@@ -27,7 +28,7 @@ public sealed partial class WindowTests
 
         public Screen(Sandbox box, params string[] answers) : this(box, null, answers) { }
 
-        public Screen(Sandbox box, UpdateController? updates, string[] answers)
+        public Screen(Sandbox box, UpdateController? updates, string[] answers, string? copies = null, PortableGit? git = null)
         {
             Box = box;
             foreach (var answer in answers) this.answers.Enqueue(answer);
@@ -52,6 +53,8 @@ public sealed partial class WindowTests
                 Setup = new Installation(new InstallLocations(Path.Combine(box.Root, "Programs"), Path.Combine(box.Root, "Start"),
                     Path.Combine(box.Root, "Desktop"), @"Software\SnowDepot-tests-" + Path.GetFileName(box.Root)), box.GameExe),
                 OpenUrl = Opened.Add,
+                OtherDisk = _ => copies,
+                Git = git ?? PortableGit.CreateDefault(box.Paths),
                 CopyText = text => Copied = text,
                 StartInstalled = Opened.Add,
             };
@@ -109,7 +112,8 @@ public sealed partial class WindowTests
             var end = DateTime.UtcNow.AddSeconds(30);
             while (!condition())
             {
-                Assert.True(DateTime.UtcNow < end, $"Не дождались: {what}. На экране: " +
+                failed = DateTime.UtcNow >= end;
+                Assert.False(failed, $"Не дождались: {what}. На экране: " +
                     string.Join(" | ", All<TextBlock>().Select(x => x.Text).Where(x => x.Length > 0)));
                 await Task.Delay(30);
             }
@@ -123,7 +127,8 @@ public sealed partial class WindowTests
             Host.Exit();
             power.Dispose();
             AppDialog.Override = null;
-            Assert.Empty(answers);
+            // Непрошедшее ожидание важнее оставшихся ответов.
+            if (!failed) Assert.Empty(answers);
         }
     }
 

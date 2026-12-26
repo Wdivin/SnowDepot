@@ -10,6 +10,7 @@ sealed class ServerBar : DockPanel
     readonly AppHost host;
     readonly Action<string?> run;
     readonly Action follow;
+    readonly Action check;
     /// <summary>Переключение уже начиналось. После неудачи его повторяет игрок, а не программа.</summary>
     bool followed;
     readonly TextBlock mark = AppDialog.Styled("Text", "");
@@ -18,6 +19,7 @@ sealed class ServerBar : DockPanel
     readonly Button sync;
     readonly Button refresh;
     LauncherConfig? config;
+    bool onlyHere;
     int request;
 
     /// <param name="host">Приложение.</param>
@@ -26,7 +28,7 @@ sealed class ServerBar : DockPanel
     /// <param name="follow">Переключает компьютер на новую ветку первого профиля.</param>
     public ServerBar(AppHost host, Action<string?> run, Action refresh, Action follow)
     {
-        this.follow = follow;
+        (this.follow, check) = (follow, refresh);
         this.host = host;
         this.run = run;
         sync = FormParts.Command("", () => AppHost.Start(Sync()));
@@ -65,21 +67,33 @@ sealed class ServerBar : DockPanel
         this.config = config;
         refresh.IsEnabled = false;
         View = null;
-        Show("", "Проверяю сервер…", "", null);
+        // Без сервера проверять нечего, прежняя строка верна.
+        if (!onlyHere) Show("", "Проверяю сервер…", "", null);
         Changed?.Invoke();
         ServerView? view = null;
         string? error = null;
-        try { view = await Task.Run(() => ServerView.Read(host.Paths, config)); }
+        string? copy = null;
+        try
+        {
+            view = await Task.Run(() => ServerView.Read(host.Paths, config));
+            if (view.State == ServerState.Local) copy = await Task.Run(() => new SaveHistory(host.Paths, config).LastCopy);
+        }
         catch (Exception ex) when (AppHost.IsExpected(ex)) { error = ex.Message; }
         if (id != request) return view?.State;
         refresh.IsEnabled = true;
         View = view;
+        onlyHere = view?.State == ServerState.Local;
+        refresh.Visibility = onlyHere ? Visibility.Collapsed : Visibility.Visible;
         const string good = "SystemFillColorSuccessBrush";
         const string caution = "SystemFillColorCautionBrush";
         switch (view?.State)
         {
             case ServerState.Synchronized:
                 Show("✓", "На сервере те же сейвы", $"Всё отправлено, проверено в {DateTime.Now:HH:mm}.", null, good);
+                break;
+            case ServerState.Local:
+                Show("✓", "Сейвы хранятся на этом компьютере", copy is null ? $"Копий пока нет, они появятся в папке {config.Backups}."
+                    : $"Последняя копия от {copy}, папка {config.Backups}.", "Подключить GitHub…", good);
                 break;
             case ServerState.Unsent:
                 Show("↑", $"Ещё не {Count(view.Unsent.Count, "отправлен", "отправлены", "отправлены")}", "Другой компьютер их пока не видит. Они отправятся при следующей игре, можно и сейчас.", "Отправить", caution);
@@ -127,6 +141,13 @@ sealed class ServerBar : DockPanel
     async Task Sync()
     {
         if (View is not { } view || config is null || host.Busy) return;
+        if (view.State == ServerState.Local)
+        {
+            await ServerDialogs.Connect(host);
+            // Во время работы страница скрывает прежнее состояние.
+            if (!host.Busy) check();
+            return;
+        }
         if (view.State == ServerState.Moved)
         {
             follow();

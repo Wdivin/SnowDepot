@@ -13,6 +13,7 @@ sealed class AppHost
         Updates = updates;
         Script = new ScriptImport(paths);
         Setup = new Installation(InstallLocations.Default(paths), Environment.ProcessPath!);
+        Git = PortableGit.CreateDefault(paths);
         Ui = new WindowUi(System.Windows.Threading.Dispatcher.CurrentDispatcher, () => Window);
     }
 
@@ -24,6 +25,33 @@ sealed class AppHost
 
     /// <summary>Установка на этот компьютер.</summary>
     public Installation Setup { get; init; }
+
+    /// <summary>Загрузка Git для тех, у кого его нет.</summary>
+    public PortableGit Git { get; init; }
+
+    /// <summary>Скачивает Git. Ход показывает вызывающий.</summary>
+    public Task<bool> DownloadGit(Action<string> show)
+    {
+        var progress = new Progress<DownloadProgress>(x => show($"Скачиваю Git: {x.Details}"));
+        return Run(() =>
+        {
+            Git.Install(progress).GetAwaiter().GetResult();
+            return true;
+        });
+    }
+
+    /// <summary>Папка для копий на другом диске, если он есть: поломку этого диска она переживёт.</summary>
+    internal Func<string, string?> OtherDisk { get; init; } = current =>
+    {
+        try
+        {
+            return DriveInfo.GetDrives()
+                .Where(x => x is { DriveType: DriveType.Fixed, IsReady: true } && x.AvailableFreeSpace > 5L << 30 &&
+                    !x.Name.Equals(Path.GetPathRoot(current), StringComparison.OrdinalIgnoreCase))
+                .OrderByDescending(x => x.AvailableFreeSpace).Select(x => Path.Combine(x.Name, "SnowDepot", "Backups")).FirstOrDefault();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return null; }
+    };
 
     /// <summary>Значок в области уведомлений. В тестах его нет.</summary>
     public ITray? Tray { get; set; }
@@ -112,9 +140,10 @@ sealed class AppHost
         return true;
     }
 
-    public void AnnounceGame(bool sent)
+    public void AnnounceGame(ServerState? state)
     {
-        Notify("Игра завершена", sent
+        Notify("Игра завершена", state == ServerState.Local ? "Сейвы сохранены на этом компьютере."
+            : state is ServerState.Synchronized or ServerState.NewerOnServer
             ? "Сейвы сохранены и отправлены на сервер."
             : "Сейвы сохранены на этом компьютере и отправятся при следующем запуске с интернетом.");
         if (LoadSettings().App.AfterGame == AfterGame.Exit) Exit();

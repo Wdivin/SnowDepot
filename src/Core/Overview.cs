@@ -22,6 +22,12 @@ public sealed record Overview(OverviewState State, string? Message, SnapshotInfo
     /// <summary>Первый профиль ещё лежит в ветке main, его можно перенести в свою.</summary>
     public bool InMain { get; init; }
 
+    /// <summary>Сейвы хранятся только на этом компьютере.</summary>
+    public bool OnlyHere { get; init; }
+
+    /// <summary>На компьютере нет Git.</summary>
+    public bool GitMissing { get; init; }
+
     /// <summary>Сколько профилей известно на этом компьютере.</summary>
     public int Profiles { get; init; } = 1;
 
@@ -60,12 +66,14 @@ public sealed record Overview(OverviewState State, string? Message, SnapshotInfo
             if (!File.Exists(config.GameExe)) return new(OverviewState.Problem, $"Файл игры не найден: {config.GameExe}", null, config);
             if (!Directory.Exists(Path.Combine(config.Repository, ".git")))
                 return new(OverviewState.Problem, $"Нет личного репозитория: {config.Repository}", null, config);
+            if (!PortableGit.HasGit) return new(OverviewState.Problem, "На компьютере нет Git, а сейвы хранит он.", null, config) { GitMissing = true };
             var repository = new SaveRepository(config, log, new SilentUi());
-            var names = ProfileNames.Known(paths, repository.ServerAddress());
-            return new(OverviewState.Ready, null, repository.Describe("HEAD"), config) 
+            var names = repository.Names(paths);
+            return new(OverviewState.Ready, null, repository.Describe("HEAD"), config)
             {
                 Profile = names.Of(config.ProfileId),
                 Profiles = names.Count,
+                OnlyHere = repository.IsLocal,
                 InMain = names.First is null && repository.HasMain(),
             };
         }
@@ -75,13 +83,14 @@ public sealed record Overview(OverviewState State, string? Message, SnapshotInfo
         }
     }
 
-    public string? ReadServerAddress()
+    /// <summary>Адрес сервера, а без него — прежний адрес, если он был.</summary>
+    public static (bool OnlyHere, string? Address) ReadServer(LauncherConfig config)
     {
         try
         {
-            return Config is null ? null
-                : new SaveRepository(Config, new LogWriter(new SilentUi()), new SilentUi()).ServerAddress();
+            var repository = new SaveRepository(config, new LogWriter(new SilentUi()), new SilentUi());
+            return repository.IsLocal ? (true, repository.PreviousServer) : (false, repository.ServerAddress());
         }
-        catch (Exception ex) when (ex is LauncherException or GitException) { return null; }
+        catch (Exception ex) when (ex is LauncherException or GitException) { return (false, null); }
     }
 }

@@ -58,6 +58,7 @@ public partial class App : System.Windows.Application
             return;
         }
 
+        PortableGit.Use(paths);
         var host = new AppHost(paths, UpdateController.Create(paths));
         try { host.Setup.RefreshRegistration(); }
         catch (Exception ex) when (AppHost.IsExpected(ex) || ex is System.Security.SecurityException) { /* Повторится при следующем запуске. */ }

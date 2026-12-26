@@ -35,7 +35,7 @@ sealed class AppDialog : Window
         ShowInTaskbar = !visible;
         WindowStartupLocation = !visible ? WindowStartupLocation.CenterScreen : WindowStartupLocation.CenterOwner;
         if (visible) Owner = owner;
-        SetResourceReference(BackgroundProperty, "SolidBackgroundFillColorBaseBrush");
+        SetResourceReference(BackgroundProperty, "SolidBackgroundFillColorQuarternaryBrush");
 
         var text = new StackPanel { Margin = new Thickness(24, 20, 24, 20) };
         text.Children.Add(Styled("CardTitle", title));

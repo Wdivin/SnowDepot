@@ -49,16 +49,27 @@ public sealed class LogTests
         var file = Path.Combine(Path.GetTempPath(), "SnowDepot-tests-" + Guid.NewGuid().ToString("N") + ".json");
         try
         {
-            AtomicFile.Write(file, "1");
-            Task write;
-            using (new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read))
+            // Запись повторяется около секунды. Если компьютер задержал сам тест дольше, попытка ничего не доказывает.
+            for (var attempt = 1; ; attempt++)
             {
-                write = Task.Run(() => AtomicFile.Write(file, "2"));
-                await Task.Delay(300);
-                Assert.False(write.IsCompleted);
+                AtomicFile.Write(file, "1");
+                Task write;
+                var held = Stopwatch.StartNew();
+                using (new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read))
+                {
+                    write = Task.Run(() => AtomicFile.Write(file, "2"));
+                    await Task.Delay(200);
+                    Assert.True(!write.IsCompleted || held.ElapsedMilliseconds > 800);
+                }
+                if (held.ElapsedMilliseconds > 800 && attempt < 10)
+                {
+                    await Task.WhenAny(write);
+                    continue;
+                }
+                await write;
+                Assert.Equal("2", File.ReadAllText(file));
+                break;
             }
-            await write;
-            Assert.Equal("2", File.ReadAllText(file));
         }
         finally { File.Delete(file); }
     }

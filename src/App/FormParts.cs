@@ -68,6 +68,14 @@ static class FormParts
         return (first, second);
     }
 
+    /// <summary>Список со скруглёнными строками во всю ширину.</summary>
+    public static ListBox List()
+    {
+        var list = new ListBox();
+        list.SetResourceReference(FrameworkElement.StyleProperty, "RowList");
+        return list;
+    }
+
     /// <summary>Короткая отметка на цветном фоне.</summary>
     public static Border Badge(string text, string color, string background)
     {

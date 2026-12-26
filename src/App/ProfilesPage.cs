@@ -11,7 +11,7 @@ namespace SnowDepot.App;
 sealed class ProfilesPage : UserControl
 {
     readonly AppHost host;
-    readonly ListBox list = new() { BorderThickness = new Thickness(0), HorizontalContentAlignment = HorizontalAlignment.Stretch };
+    readonly ListBox list = FormParts.List();
     readonly TextBlock status = AppDialog.Styled("Text", "");
     readonly TextBlock reason = AppDialog.Styled("Secondary", "");
     readonly ProgressBar progress = new() { IsIndeterminate = true, Margin = new Thickness(0, 0, 0, 8), Visibility = Visibility.Collapsed };

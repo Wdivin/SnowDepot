@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Threading;
@@ -62,6 +63,15 @@ sealed class WindowUi(Dispatcher dispatcher, Func<Window?> owner) : ILauncherUi
         yield return Progress(summary);
         if (summary.Place is { } place) yield return place;
     }
+
+    /// <summary>Недавняя дата словами: «сегодня в 22:00». Остальные показываются как есть.</summary>
+    public static string When(string date) => When(date, DateTime.Today);
+
+    internal static string When(string date, DateTime today) =>
+        !DateTime.TryParseExact(date, "dd.MM.yyyy HH:mm", CultureInfo.InvariantCulture, DateTimeStyles.None, out var time) ? date
+        : time.Date == today ? $"сегодня в {time:HH:mm}"
+        : time.Date == today.AddDays(-1) ? $"вчера в {time:HH:mm}"
+        : date;
 
     public static string Progress(SaveSummary summary) => $"Ранг {summary.Rank}, {summary.Money:N0} $";
 }

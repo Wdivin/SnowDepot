@@ -323,6 +323,16 @@ public sealed class Launcher(AppPaths paths, ILauncherUi ui)
         return LauncherResult.Success;
     });
 
+    /// <summary>Меняет правила сжатия истории. Они действуют на всех компьютерах, сама история сейчас не меняется.</summary>
+    public LauncherResult SetLimits(IReadOnlyDictionary<string, SnapshotLimits> limits) => Guarded("Настройки снимков", exclusive: true, (config, error) =>
+    {
+        if (config is null) throw error!;
+        foreach (var value in limits.Values) value.Check();
+        new ProfileStore(paths, OpenWithoutGame(config).Config, log).SetLimits(limits);
+        log.Ok("Настройки снимков записаны.");
+        return LauncherResult.Success;
+    });
+
     /// <summary>Удаляет профиль здесь и на сервере. Его последние сейвы и прежние копии остаются в папке копий.</summary>
     public LauncherResult DeleteProfile(string id) => Guarded("Удаление профиля", exclusive: true, (config, error) =>
     {
@@ -477,6 +487,8 @@ public sealed class Launcher(AppPaths paths, ILauncherUi ui)
             session.PlayedSuperseded = true;
             files!.Write(session);
         };
+        repository.SharedLimits = fresh =>
+            (fresh ? new ProfileStore(paths, repository.Config, log).ReadNames() : repository.Names(paths)).LimitsOf(repository.Config.ProfileId);
         return repository;
     }
 

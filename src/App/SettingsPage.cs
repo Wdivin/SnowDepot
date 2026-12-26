@@ -28,6 +28,8 @@ sealed class SettingsPage : UserControl
     readonly WrapPanel disconnect;
     readonly TextBlock address = AppDialog.Styled("Secondary", "");
     TabItem current = null!;
+    TabItem history = null!;
+    SnapshotCard snapshots = null!;
     TextBox gameExe = null!;
     bool loading;
 
@@ -52,7 +54,9 @@ sealed class SettingsPage : UserControl
         tabs.SelectionChanged += (_, e) =>
         {
             // Событие приходит и от списков внутри вкладки.
-            if (e.Source == tabs && tabs.SelectedItem is TabItem { Header: string name }) host.SettingsTab = name;
+            if (e.Source != tabs || tabs.SelectedItem is not TabItem { Header: string name }) return;
+            host.SettingsTab = name;
+            ShowSnapshots();
         };
 
         var title = AppDialog.Styled("PageTitle", "Настройки");
@@ -75,6 +79,7 @@ sealed class SettingsPage : UserControl
             host.Updates.Changed += ShowUpdate;
             // Пока страница была закрыта, файл мог изменить мастер или главная.
             if (!Dirty) Load(host.LoadSettings());
+            else ShowSnapshots();
             ShowState();
             ShowUpdate();
         };
@@ -86,7 +91,10 @@ sealed class SettingsPage : UserControl
         Load(host.LoadSettings());
     }
 
-    public bool Dirty { get; private set; }
+    /// <summary>Изменены настройки этого компьютера.</summary>
+    bool changed;
+
+    public bool Dirty => changed || snapshots.Dirty;
 
     // ---- вкладки ----
 
@@ -158,18 +166,17 @@ sealed class SettingsPage : UserControl
 
     void BuildHistory(StackPanel tab)
     {
-        var card = FormParts.Card(tab, "Снимки сейвов");
-        Check(card, "Сжимать историю, когда снимков становится много", x => x.History.Compact, (x, v) => x.History.Compact = v);
-        Number(card, "Сжимать, когда снимков станет", null, x => x.History.MaxSnapshots, (x, v) => x.History.MaxSnapshots = v);
-        Number(card, "Сколько последних оставлять", null, x => x.History.MinSnapshots, (x, v) => x.History.MinSnapshots = v);
+        history = current;
+        snapshots = new SnapshotCard(host, tab, ShowState);
+
+        var card = FormParts.Card(tab, "На этом компьютере");
+        Check(card, "Делать копию перед каждой игрой", x => x.History.Copies, (x, v) => x.History.Copies = v);
+        var (count, days) = FormParts.Pair(card, "Сколько копий хранить", "не дольше, дней", "Удалять старше, дней");
+        Number(count, "Сколько копий хранить", x => x.History.CopyCount, (x, v) => x.History.CopyCount = v);
+        Number(days, "Удалять старше, дней", x => x.History.CopyDays, (x, v) => x.History.CopyDays = v);
         Choice(card, "Очистка места после сжатия", x => x.History.Cleanup, (x, v) => x.History.Cleanup = v,
             (CleanupMode.Full, "Полная, дольше"), (CleanupMode.Quick, "Быстрая"));
         Text(card, "Подпись снимков", null, x => x.Git.CommitMessage, (x, v) => x.Git.CommitMessage = v ?? "");
-
-        card = FormParts.Card(tab, "Копии на этом компьютере");
-        Check(card, "Делать копию перед каждой игрой", x => x.History.Copies, (x, v) => x.History.Copies = v);
-        Number(card, "Сколько копий хранить", null, x => x.History.CopyCount, (x, v) => x.History.CopyCount = v);
-        Number(card, "Удалять старше, дней", null, x => x.History.CopyDays, (x, v) => x.History.CopyDays = v);
     }
 
     void BuildWindow(StackPanel tab)
@@ -235,13 +242,21 @@ sealed class SettingsPage : UserControl
 
     // ---- действия ----
 
+    /// <summary>Правила сжатия сверяются с сервером, поэтому читаются, только когда их видно.</summary>
+    void ShowSnapshots()
+    {
+        if (IsLoaded && tabs.SelectedItem == history) AppHost.Start(snapshots.Load(host.LoadSettings()));
+    }
+
     void Load(Settings settings)
     {
         loading = true;
         foreach (var field in fields) field.Load(settings);
         loading = false;
-        Dirty = false;
+        changed = false;
         error.Text = "";
+        snapshots.Discard();
+        ShowSnapshots();
         ShowState();
         AppHost.Start(ShowAddress(settings));
     }
@@ -324,6 +339,7 @@ sealed class SettingsPage : UserControl
         error.Text = "";
         try
         {
+            var limits = CollectLimits();
             var settings = Collect();
             var config = Validate(settings);
             var warnings = PathGuard.Check(config, host.Paths, checkSharedContent: false).Warnings;
@@ -331,6 +347,14 @@ sealed class SettingsPage : UserControl
                     string.Join("\n", warnings), null, "Всё равно сохранить", "Отмена") != 0) return false;
             if (!await OfferRepositoryCopy(config)) return false;
             host.SaveSettings(settings);
+            changed = false;
+            if (limits.Count > 0 && await snapshots.Save(limits) is { } problem)
+            {
+                tabs.SelectedItem = history;
+                error.Text = "Настройки снимков не сохранены. " + problem;
+                ShowState();
+                return false;
+            }
             Load(settings);
             return true;
         }
@@ -338,6 +362,16 @@ sealed class SettingsPage : UserControl
         {
             ShowError(ex);
             return false;
+        }
+    }
+
+    IReadOnlyDictionary<string, SnapshotLimits> CollectLimits()
+    {
+        try { return snapshots.Collect(); }
+        catch (Exception ex) when (IsInvalid(ex))
+        {
+            tabs.SelectedItem = history;
+            throw;
         }
     }
 
@@ -391,6 +425,8 @@ sealed class SettingsPage : UserControl
 
     async Task Attempt<T>(string failure, Func<LauncherConfig, Task<T>> action, Action<Settings, T> store)
     {
+        // Действие перечитает страницу, а правила сжатия записываются отдельно.
+        if (snapshots.Dirty && !await Save()) return;
         try
         {
             var settings = Collect();
@@ -434,7 +470,7 @@ sealed class SettingsPage : UserControl
     void ResetAll()
     {
         if (AppDialog.Ask(host.Window, "Сбросить все настройки?",
-                "Поля на всех вкладках вернутся к исходным значениям. Сейвы и папки не изменятся. Чтобы сброс подействовал, нажми «Сохранить».",
+                "Поля на всех вкладках вернутся к исходным значениям. Сейвы, папки и правила сжатия профилей не изменятся. Чтобы сброс подействовал, нажми «Сохранить».",
                 null, "Сбросить", "Отмена") != 0) return;
         var defaults = new Settings();
         // Игру пришлось бы искать заново, а «по умолчанию» для неё не бывает.
@@ -446,15 +482,23 @@ sealed class SettingsPage : UserControl
     }
 
     /// <summary>Перед уходом со страницы. false — остаться.</summary>
-    public bool Leave()
+    /// <param name="saved">Выполняется, если сохранение потребовало времени и потом удалось.</param>
+    public bool Leave(Action? saved = null)
     {
         if (!Dirty) return true;
         switch (AppDialog.Ask(host.Window, "Сохранить изменения?", "Настройки изменены, но не сохранены.", null, "Сохранить", "Не сохранять", "Отмена"))
         {
             case 0:
-                // Перенос репозитория требует времени, поэтому тогда сохранение завершается на самой странице.
+                // Запись на сервер и перенос репозитория требуют времени, поэтому завершаются на самой странице.
                 var saving = Save();
-                return saving.IsCompletedSuccessfully && saving.Result;
+                if (saving.IsCompletedSuccessfully) return saving.Result;
+                AppHost.Start(Continue());
+                return false;
+
+                async Task Continue()
+                {
+                    if (await saving) saved?.Invoke();
+                }
             case 1:
                 Load(host.LoadSettings());
                 return true;
@@ -479,7 +523,7 @@ sealed class SettingsPage : UserControl
     void Changed()
     {
         if (loading) return;
-        Dirty = true;
+        changed = true;
         ShowState();
     }
 
@@ -530,7 +574,11 @@ sealed class SettingsPage : UserControl
 
     void Number(Panel card, string title, string? hint, Func<Settings, int> get, Action<Settings, int> set)
     {
-        var box = FormParts.Field(card, title, hint, new TextBox { Width = 120, HorizontalAlignment = HorizontalAlignment.Left });
+        Number(FormParts.Field(card, title, hint, new TextBox { Width = 120, HorizontalAlignment = HorizontalAlignment.Left }), title, get, set);
+    }
+
+    void Number(TextBox box, string title, Func<Settings, int> get, Action<Settings, int> set)
+    {
         box.TextChanged += (_, _) => Changed();
         Bind(x => box.Text = get(x).ToString(), x => set(x, int.TryParse(box.Text, out var value)
             ? value

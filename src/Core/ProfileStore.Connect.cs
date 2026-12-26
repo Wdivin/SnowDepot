@@ -73,6 +73,7 @@ sealed partial class ProfileStore
                     {
                         var (old, name) = (mine.Of(id), x.FreeName(mine.Of(id), config.ComputerName));
                         x.Names[id] = name;
+                        x.SetLimits(id, mine.LimitsOf(id));
                         if (name != old) renamed.Add((old, name));
                     }
                 }, [.. created.Select(x => $"--force-with-lease={x}:")], [.. refs]);
@@ -104,7 +105,11 @@ sealed partial class ProfileStore
         var names = new ProfileNames();
         var local = repository.LocalProfiles();
         names.Begin(known.First ?? local[0]);
-        foreach (var id in local) names.Names[id] = known.Of(id);
+        foreach (var id in local)
+        {
+            names.Names[id] = known.Of(id);
+            names.SetLimits(id, known.LimitsOf(id));
+        }
         WriteLocal(names, () =>
         {
             git.Run("config", SaveRepository.ServerKey, Address);

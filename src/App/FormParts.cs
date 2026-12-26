@@ -45,6 +45,29 @@ static class FormParts
         return control;
     }
 
+    /// <summary>Два коротких поля в одной строке.</summary>
+    /// <param name="card">Куда добавить.</param>
+    /// <param name="title">Подпись первого поля.</param>
+    /// <param name="between">Подпись второго, продолжает фразу.</param>
+    /// <param name="name">Полное имя второго поля для экранного диктора.</param>
+    public static (TextBox First, TextBox Second) Pair(Panel card, string title, string between, string name)
+    {
+        var second = new TextBox { Width = 70 };
+        AutomationProperties.SetName(second, name);
+        var first = new TextBox { Width = 70 };
+        var line = new WrapPanel();
+        Field(card, title, null, line);
+        AutomationProperties.SetName(line, "");
+        AutomationProperties.SetName(first, title);
+        var text = AppDialog.Styled("Text", between);
+        text.VerticalAlignment = VerticalAlignment.Center;
+        text.Margin = new Thickness(12, 0, 12, 0);
+        line.Children.Add(first);
+        line.Children.Add(text);
+        line.Children.Add(second);
+        return (first, second);
+    }
+
     /// <summary>Короткая отметка на цветном фоне.</summary>
     public static Border Badge(string text, string color, string background)
     {

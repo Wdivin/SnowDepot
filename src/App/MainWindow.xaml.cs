@@ -50,7 +50,8 @@ public sealed partial class MainWindow : Window
 
     void Show(string page)
     {
-        if (Page.Content is SettingsPage open && page != "settings" && !open.Leave())
+        var target = page;
+        if (Page.Content is SettingsPage open && page != "settings" && !open.Leave(() => { if (Page.Content == open) Show(target); }))
             page = "settings";
         if (page != "settings") settings = null;
         Page.Content = page switch

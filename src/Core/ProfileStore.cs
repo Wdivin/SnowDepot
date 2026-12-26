@@ -25,6 +25,12 @@ public enum ProfileState
 /// <param name="Snapshot">Последние сейвы: с сервера, если они новее.</param>
 public sealed record ProfileInfo(string Id, string Name, bool Selected, ProfileState State, SnapshotInfo? Snapshot);
 
+/// <param name="Id">Номер профиля.</param>
+/// <param name="Name">Имя для показа.</param>
+/// <param name="Selected">Этот профиль загрузится в игру.</param>
+/// <param name="Limits">Общие правила сжатия. null — ещё не заданы.</param>
+public sealed record ProfileLimits(string Id, string Name, bool Selected, SnapshotLimits? Limits);
+
 /// <summary>Список профилей для показа. Ничего не меняет.</summary>
 public static class ProfileList
 {
@@ -92,6 +98,20 @@ public static class ProfileList
         return [.. names.Names.Where(x => x.Key != LauncherConfig.MainProfile && !local.Contains(x.Key)).Select(x => x.Value)];
     }
 
+    /// <summary>Правила сжатия всех профилей.</summary>
+    /// <param name="config">Настройки.</param>
+    /// <param name="paths">Папки программы.</param>
+    /// <param name="refresh">Спросить сервер. Иначе показать известное с прошлой проверки.</param>
+    public static IReadOnlyList<ProfileLimits> ReadLimits(LauncherConfig config, AppPaths paths, bool refresh)
+    {
+        var log = new LogWriter(new SilentUi());
+        config = SaveRepository.Locate(config, log);
+        var names = refresh ? new ProfileStore(paths, config, log).ReadNames() : new SaveRepository(config, log, new SilentUi()).Names(paths);
+        bool Selected(string id) => id == config.ProfileId || config.ProfileId == LauncherConfig.MainProfile && id == names.First;
+        return [.. names.Ids.Select(x => new ProfileLimits(x, names.Of(x), Selected(x), names.LimitsOf(x)))
+            .OrderBy(x => x.Id != LauncherConfig.MainProfile).ThenBy(x => x.Name, StringComparer.CurrentCultureIgnoreCase)];
+    }
+
     static SnapshotInfo Describe(LauncherConfig config, string id, LogWriter log) =>
         new SaveRepository(config, log, new SilentUi()).Describe("refs/heads/" + config.ForProfile(id).Branch);
 
@@ -118,7 +138,11 @@ sealed partial class ProfileStore(AppPaths paths, LauncherConfig config, LogWrit
         var id = NewId();
         var profile = config.ForProfile(id);
         var branch = "refs/heads/" + profile.Branch;
-        Publish(names => Rename(names, id, name), [$"--force-with-lease={branch}:"], [$"{commit}:{branch}"]);
+        Publish(names =>
+        {
+            Rename(names, id, name);
+            names.SetLimits(id, names.LimitsOf(config.ProfileId));
+        }, [$"--force-with-lease={branch}:"], [$"{commit}:{branch}"]);
         if (!repository.IsLocal) git.Run("update-ref", branch, commit);
         if (!repository.IsLocal) git.Run("update-ref", $"refs/remotes/{config.Remote}/{profile.Branch}", commit);
         log.Ok($"Профиль {id} создан.");
@@ -159,8 +183,26 @@ sealed partial class ProfileStore(AppPaths paths, LauncherConfig config, LogWrit
     static void Rename(ProfileNames names, string id, string name)
     {
         if (names.IsTaken(name, except: id)) throw new LauncherException($"Профиль «{name}» уже есть. Выбери другое имя.");
+        // Профиль, удалённый на другом компьютере, возвращается со своими правилами сжатия.
+        var limits = names.LimitsOf(id);
         names.Names[id] = name;
+        names.SetLimits(id, limits);
     }
+
+    /// <summary>Записывает общие для всех компьютеров правила сжатия.</summary>
+    public void SetLimits(IReadOnlyDictionary<string, SnapshotLimits> limits) => Publish(names =>
+    {
+        foreach (var (id, value) in limits)
+        {
+            if (!names.Ids.Contains(id) && !(id == LauncherConfig.MainProfile && names.First is not null))
+                throw new LauncherException($"Профиль «{names.Of(id)}» уже удалён на другом компьютере.");
+            names.SetLimits(id, value);
+        }
+    }, [], []);
+
+    /// <summary>Имена и правила сжатия с сервера. Без связи — ошибка.</summary>
+    public ProfileNames ReadNames() => repository.IsLocal ? repository.Names(paths)
+        : ProfileNames.Refresh(paths, config, Address, ReadServer().Names, log);
 
     /// <summary>Удаляет профиль на сервере вместе с его отложенными вариантами.</summary>
     /// <param name="id">Номер профиля.</param>
@@ -171,7 +213,7 @@ sealed partial class ProfileStore(AppPaths paths, LauncherConfig config, LogWrit
         var branch = "refs/heads/" + config.ForProfile(id).Branch;
         string[] refs = expected is null ? [] : [":" + branch];
         string[] leases = expected is null ? [] : [$"--force-with-lease={branch}:{expected}"];
-        Publish(names => names.Names.Remove(id), leases, [.. refs, .. variants.Select(x => ":" + x)]);
+        Publish(names => names.Remove(id), leases, [.. refs, .. variants.Select(x => ":" + x)]);
     }
 
     public ServerHeads ReadServer()

@@ -612,27 +612,40 @@ sealed partial class SaveRepository
         }
     }
 
+    /// <summary>Общие правила сжатия профиля: известные здесь или свежие с сервера. null — у профиля их нет.</summary>
+    public Func<bool, SnapshotLimits?>? SharedLimits { get; set; }
+
+    SnapshotLimits ReadLimits(bool fresh) =>
+        SharedLimits?.Invoke(fresh) ?? new(config.Compact, config.MaxSnapshots, config.MinSnapshots);
+
+    bool NeedsCompaction(SnapshotLimits limits, int count)
+    {
+        if (limits.Compact && count >= limits.Max) return true;
+        log.Info(limits.Compact ? $"Сжатие не нужно: снимков {count} из {limits.Max}." : "Сжатие истории отключено.");
+        return false;
+    }
+
     void CompactHistory(string expectedHead)
     {
-        if (!config.Compact)
-        {
-            log.Info("Сжатие истории отключено.");
-            return;
-        }
         var count = int.Parse(git.Run("rev-list", "--count", "HEAD"));
-        if (count < config.MaxSnapshots)
+        if (!NeedsCompaction(ReadLimits(fresh: false), count)) return;
+        // Снимки не вернуть, поэтому перед сжатием правила сверяются с сервером: их могли изменить на другом компьютере.
+        SnapshotLimits limits;
+        try { limits = ReadLimits(fresh: true); }
+        catch (Exception ex) when (ex is LauncherException or GitException or IOException or UnauthorizedAccessException)
         {
-            log.Info($"Сжатие не нужно: снимков {count} из {config.MaxSnapshots}.");
+            log.Warn($"Сжатие истории отложено: не удалось проверить настройки профиля. {ex.Message}");
             return;
         }
+        if (!NeedsCompaction(limits, count)) return;
         if (git.Run("status", "--porcelain").Length > 0)
             throw new LauncherException("Сжатие отменено: в репозитории есть незаписанные изменения.");
 
         ui.Progress(LauncherStep.Compact);
-        var kept = git.Run("rev-list", $"--max-count={config.MinSnapshots}", "--reverse", "HEAD")
+        var kept = git.Run("rev-list", $"--max-count={limits.Min}", "--reverse", "HEAD")
             .Split('\n').Select(x => x.Trim()).Where(x => Sha().IsMatch(x)).ToArray();
-        if (kept.Length != config.MinSnapshots)
-            throw new LauncherException($"Сжатие отменено: ожидалось снимков {config.MinSnapshots}, получено {kept.Length}.");
+        if (kept.Length != limits.Min)
+            throw new LauncherException($"Сжатие отменено: ожидалось снимков {limits.Min}, получено {kept.Length}.");
 
         string? parent = null;
         for (var i = 0; i < kept.Length; i++)
@@ -666,7 +679,7 @@ sealed partial class SaveRepository
         git.Run(["gc", "--quiet", "--prune=now", .. thorough]);
         log.Info($"Очистка завершена за {watch.Elapsed.TotalSeconds:0.0} сек.: " +
             $"{FileTree.FormatBytes(before)} -> {FileTree.FormatBytes(FileTree.Size(GitFolder))}.");
-        log.Ok($"История сокращена, снимков: {config.MinSnapshots}.");
+        log.Ok($"История сокращена, снимков: {limits.Min}.");
     }
 
     [GeneratedRegex("^([0-9a-f]{40}|[0-9a-f]{64})$")]

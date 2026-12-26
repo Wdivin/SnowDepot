@@ -72,9 +72,10 @@ sealed partial class SaveRepository
         git.Run("check-ref-format", "--branch", config.Branch);
         RequireBranch();
         git.Run("rev-parse", "HEAD");
-        if (!git.Run("remote").Split('\n').Any(x => x.Trim() == config.Remote))
+        if (IsLocal) log.Ok("Сейвы хранятся только на этом компьютере.");
+        else if (!git.Run("remote").Split('\n').Any(x => x.Trim() == config.Remote))
             throw new LauncherException($"В репозитории нет remote '{config.Remote}'.");
-        if (checkServer)
+        if (checkServer && !IsLocal)
         {
             git.RunNetwork("ls-remote", "--exit-code", "--heads", config.Remote, RemoteBranch);
             log.Ok($"Ветка '{config.Remote}/{config.Branch}' на сервере доступна.");
@@ -95,6 +96,11 @@ sealed partial class SaveRepository
 
     public void ValidateIdentity()
     {
+        if (!IsLocal) CheckIdentity();
+    }
+
+    void CheckIdentity()
+    {
         var name = config.UserName ?? git.TryRun("config", "--get", "user.name");
         var email = config.UserEmail ?? git.TryRun("config", "--get", "user.email");
         if (string.IsNullOrWhiteSpace(name) || string.IsNullOrWhiteSpace(email))
@@ -102,12 +108,15 @@ sealed partial class SaveRepository
         log.Ok("Имя и email для Git указаны.");
     }
 
-    public void ApplyGitConfig()
+    public void ApplyGitConfig() => ApplyGitConfig(real: !IsLocal);
+
+    void ApplyGitConfig(bool real)
     {
         // Сейвы — непрозрачные байты, а Git for Windows по умолчанию меняет переводы строк.
         git.Run("config", "core.autocrlf", "false");
         if (config.UserName is not null) git.Run("config", "user.name", config.UserName);
         if (config.UserEmail is not null) git.Run("config", "user.email", config.UserEmail);
+        if (!real) ApplyLocalIdentity();
     }
 
     public void ValidateSnapshot()
@@ -146,6 +155,7 @@ sealed partial class SaveRepository
     /// <param name="expected">Снимок сервера, на который согласился игрок. Другой не загружается.</param>
     public SyncResult Sync(bool beforeGame, string? expected = null)
     {
+        if (IsLocal) return SyncResult.Equal;
         ui.Progress(LauncherStep.Sync);
         try
         {
@@ -380,7 +390,7 @@ sealed partial class SaveRepository
     public void DeleteVariant(string name)
     {
         if (!name.StartsWith(VariantPrefix, StringComparison.Ordinal)) throw new InvalidOperationException(name);
-        try { git.RunNetwork("push", config.Remote, "--delete", "refs/heads/" + name); }
+        try { if (!IsLocal) git.RunNetwork("push", config.Remote, "--delete", "refs/heads/" + name); }
         catch (GitException ex) when (ex.RemoteUnavailable) { throw new LauncherException("Нет связи с сервером, вариант не удалён.", ex); }
         // Ветку могли уже удалить с другого компьютера. Тогда устарела только местная запись о ней.
         catch (GitException) when (git.RunNetwork("ls-remote", "--heads", config.Remote, "refs/heads/" + name).Length == 0) { }
@@ -394,6 +404,7 @@ sealed partial class SaveRepository
     /// <returns>null, если связи нет: тогда основой служит текущий снимок, а сервер узнает о нём позже.</returns>
     public string? FindBase()
     {
+        if (IsLocal) return git.Run("rev-parse", "HEAD");
         ui.Progress(LauncherStep.Sync);
         // До загрузки: после неё видно не то, что отправлено отсюда, а то, что есть на сервере.
         UpdateOfflineMark();
@@ -446,6 +457,7 @@ sealed partial class SaveRepository
         var same = tree == Tree(parent);
         ResetTo(same ? parent : git.Run("commit-tree", tree, "-p", parent, "-m", CommitMessage(suffix)));
         log.Ok(suffix == EditSuffix ? "Деньги и опыт изменены." : "Выбранные сейвы возвращены.");
+        if (IsLocal) return true;
         if (root is not null)
         {
             ui.Progress(LauncherStep.Upload);
@@ -475,6 +487,7 @@ sealed partial class SaveRepository
     public (ServerState State, string? Head) CompareWithServer(out string? names)
     {
         names = null;
+        if (IsLocal) return (ServerState.Local, null);
         ServerHeads heads;
         try { heads = ServerHeads.Read(git, config, all: false); }
         catch (GitException) { return (ServerState.Unavailable, null); }
@@ -493,8 +506,8 @@ sealed partial class SaveRepository
     }
 
     /// <summary>Есть ли сейвы, которых ещё нет на сервере.</summary>
-    public bool HasUnsentWork() => HasOfflineMark() || git.Run("status", "--porcelain").Length > 0 ||
-        UnsentSnapshots().Count > 0;
+    public bool HasUnsentWork() => git.Run("status", "--porcelain").Length > 0 ||
+        !IsLocal && (HasOfflineMark() || UnsentSnapshots().Count > 0);
 
     public string ServerAddress() => git.Run("remote", "get-url", config.Remote);
 
@@ -546,6 +559,13 @@ sealed partial class SaveRepository
             log.Ok("Изменений сохранений нет.");
         }
 
+        if (IsLocal)
+        {
+            if (!changed) return;
+            log.Ok("Сейвы сохранены на этом компьютере.");
+            CompactHistory(git.Run("rev-parse", "HEAD"));
+            return;
+        }
         if (offlineSession)
         {
             // Состояние сервера при запуске игры было неизвестно, нужна полная синхронизация.
@@ -592,7 +612,7 @@ sealed partial class SaveRepository
         }
     }
 
-    void CompactHistory(string expectedServerHead)
+    void CompactHistory(string expectedHead)
     {
         if (!config.Compact)
         {
@@ -628,9 +648,9 @@ sealed partial class SaveRepository
         git.Run("update-ref", temporary, parent!);
         try
         {
-            git.RunNetwork("push", "--progress", $"--force-with-lease={RemoteBranch}:{expectedServerHead}",
+            if (!IsLocal) git.RunNetwork("push", "--progress", $"--force-with-lease={RemoteBranch}:{expectedHead}",
                 config.Remote, $"{parent}:{RemoteBranch}");
-            git.Run("update-ref", RemoteBranch, parent!, expectedServerHead);
+            git.Run("update-ref", RemoteBranch, parent!, expectedHead);
             git.Run("reset", "--hard", parent!);
         }
         finally

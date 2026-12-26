@@ -12,9 +12,13 @@ public sealed record GitEnvironment(string? Version, string? UserName, string? U
             Ask(git, "config", "--global", "--get", "user.email"));
     }
 
-    static string? Find()
+    /// <summary>В тестах установленного Git не видно.</summary>
+    internal static bool SearchWindows { get; set; } = true;
+
+    public static string? Find()
     {
         if (ProcessRunner.FindInPath("git.exe") is { } known) return known;
+        if (!SearchWindows) return null;
         // Git могли установить уже после запуска программы: тогда новый путь есть только в настройках Windows.
         var current = Environment.GetEnvironmentVariable("PATH") ?? "";
         var fresh = new[] { EnvironmentVariableTarget.Machine, EnvironmentVariableTarget.User }
@@ -25,7 +29,9 @@ public sealed record GitEnvironment(string? Version, string? UserName, string? U
 
     static string? Ask(string git, params string[] arguments)
     {
-        var result = ProcessRunner.Run(git, arguments, TimeSpan.FromSeconds(15));
+        ProcessResult result;
+        try { result = ProcessRunner.Run(git, arguments, TimeSpan.FromSeconds(15)); }
+        catch (LauncherException) { return null; }
         var text = result.Output.Trim();
         return result.ExitCode == 0 && text.Length > 0 ? text : null;
     }

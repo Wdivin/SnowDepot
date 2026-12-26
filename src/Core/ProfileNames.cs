@@ -62,6 +62,25 @@ public sealed class ProfileNames
         (First, SchemaVersion) = (id, SeparateSchema);
     }
 
+    /// <summary>Начинает запись репозитория, в котором профили сразу лежат в своих ветках.</summary>
+    public void Begin(string first) => (First, SchemaVersion) = (first, SeparateSchema);
+
+    /// <summary>То же для пустого сервера по здешней записи.</summary>
+    public void StartFrom(ProfileNames local) => (First, SchemaVersion) = (local.First, local.SchemaVersion);
+
+    /// <summary>Это же имя, а если оно занято — с названием компьютера или номером.</summary>
+    public string FreeName(string name, string computer)
+    {
+        if (!IsTaken(name)) return name;
+        foreach (var mark in new[] { $" ({computer})" }.Concat(Enumerable.Range(2, 1000).Select(x => " " + x)))
+        {
+            if (mark.Length > MaxLength / 2) continue;
+            var next = (name.Length + mark.Length > MaxLength ? name[..(MaxLength - mark.Length)].TrimEnd() : name) + mark;
+            if (!IsTaken(next)) return next;
+        }
+        throw new LauncherException($"Не удалось подобрать имя для профиля «{name}».");
+    }
+
     public string Of(string id) => Names.GetValueOrDefault(id) ?? past.GetValueOrDefault(id) ??
         (id == LauncherConfig.MainProfile ? First is null ? MainName : Of(First) : "Профиль " + id);
 
@@ -114,10 +133,14 @@ public sealed class ProfileNames
     }
 
     /// <summary>Имена по ответу сервера. Обращается к нему, только если запись там новая.</summary>
-    internal static ProfileNames Refresh(AppPaths paths, LauncherConfig config, string address, string? head, LogWriter log)
+    internal static ProfileNames Refresh(AppPaths paths, LauncherConfig config, string address, string? head, LogWriter log) =>
+        Refresh(paths, address, head, () => Parse(new ServerCatalog(paths, config, address, log).ReadFile(Branch, FileName)));
+
+    /// <summary>То же, но читает запись вызывающий.</summary>
+    internal static ProfileNames Refresh(AppPaths paths, string address, string? head, Func<ProfileNames> read)
     {
         if (Read(paths) is { } known && known.Address == address && known.Head == head) return known.Names();
-        var names = head is null ? new() : Parse(new ServerCatalog(paths, config, address, log).ReadFile(Branch, FileName));
+        var names = head is null ? new() : read();
         return names.Remember(paths, address, head);
     }
 

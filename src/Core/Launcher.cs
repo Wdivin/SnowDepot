@@ -188,12 +188,22 @@ public sealed class Launcher(AppPaths paths, ILauncherUi ui)
     /// <summary>Папка с копиями сейвов удалённого профиля.</summary>
     public string? DeletedCopies { get; private set; }
 
+    /// <summary>
+    /// Профиль по номеру. Номер «main» после переноса означает новую ветку, но на сервере прежней версии профиль
+    /// может лежать в main, а здесь его ещё нет.
+    /// </summary>
+    LauncherConfig FindProfile(LauncherConfig config, string id)
+    {
+        var target = config.ForProfile(id);
+        return id == LauncherConfig.MainProfile && new SaveRepository(config, log, ui).Names(paths).First is null ? target : SaveRepository.Locate(target, log);
+    }
+
     /// <summary>Делает профиль текущим. Если на этом компьютере его нет, загружает с сервера.</summary>
     public LauncherResult SelectProfile(string id) => Guarded("Смена профиля", exclusive: true, (config, error) =>
     {
         if (config is null) throw error!;
         OpenWithoutGame(config);
-        Select(SaveRepository.Locate(config.ForProfile(id), log));
+        Select(FindProfile(config, id));
         return LauncherResult.Success;
     });
 
@@ -219,6 +229,34 @@ public sealed class Launcher(AppPaths paths, ILauncherUi ui)
     {
         if (config is null) throw error!;
         OpenWithoutGame(config);
+        return LauncherResult.Success;
+    });
+
+    /// <summary>Вход в аккаунт и первая отправка идут дольше обычного.</summary>
+    static readonly TimeSpan ConnectTime = TimeSpan.FromMinutes(5);
+
+    /// <summary>Что отправлено и найдено при последнем подключении.</summary>
+    public ConnectResult? Connected { get; private set; }
+
+    /// <summary>Подключает сервер и отправляет туда все профили. До успешной отправки ничего не меняется.</summary>
+    public LauncherResult Connect(string address) => Guarded("Подключение сервера", exclusive: true, (config, error) =>
+    {
+        if (config is null) throw error!;
+        config = config with { NetworkTimeout = ConnectTime };
+        var repository = OpenWithoutGame(config);
+        if (!repository.IsLocal) throw new LauncherException("Сервер уже подключён.");
+        repository.RequireRealIdentity();
+        ui.Progress(LauncherStep.Connect);
+        Connected = new ProfileStore(paths, repository.Config, log).Connect(address);
+        return LauncherResult.Success;
+    });
+
+    /// <summary>Отключает сервер. Сейвы, история и профили этого компьютера остаются, на сервере ничего не меняется.</summary>
+    public LauncherResult Disconnect() => Guarded("Отключение сервера", exclusive: true, (config, error) =>
+    {
+        if (config is null) throw error!;
+        var repository = OpenWithoutGame(config);
+        if (!repository.IsLocal) new ProfileStore(paths, repository.Config, log).Disconnect();
         return LauncherResult.Success;
     });
 
@@ -280,7 +318,7 @@ public sealed class Launcher(AppPaths paths, ILauncherUi ui)
         if (config is null) throw error!;
         name = ProfileNames.Check(name);
         OpenWithoutGame(config);
-        new ProfileStore(paths, config, log).Rename(SaveRepository.Locate(config.ForProfile(id), log).ProfileId, name);
+        new ProfileStore(paths, config, log).Rename(FindProfile(config, id).ProfileId, name);
         log.Ok("Профиль переименован.");
         return LauncherResult.Success;
     });
@@ -290,7 +328,7 @@ public sealed class Launcher(AppPaths paths, ILauncherUi ui)
     {
         if (config is null) throw error!;
         var selected = OpenWithoutGame(config).Config;
-        var target = SaveRepository.Locate(config.ForProfile(id), log);
+        var target = FindProfile(config, id);
         id = target.ProfileId;
         if (id == LauncherConfig.MainProfile) throw new LauncherException("Профиль из ветки main удалить нельзя. Сначала перенеси его в отдельную ветку: кнопка в настройках, на вкладке «Сервер».");
         if (id == selected.ProfileId) throw new LauncherException("Этот профиль сейчас выбран. Сначала выбери другой.");
@@ -429,7 +467,7 @@ public sealed class Launcher(AppPaths paths, ILauncherUi ui)
         var repository = new SaveRepository(config, log, ui);
         repository.SelectProfile();
         // Первый профиль могли перенести из main на другом компьютере.
-        if (repository.HasMain()) repository.FollowIfMoved(ProfileNames.Known(paths, repository.ServerAddress()).First);
+        if (repository.HasMain()) repository.FollowIfMoved(repository.Names(paths).First);
         repository.Validate(checkServer: false);
         repository.ValidateIdentity();
         repository.ApplyGitConfig();
@@ -605,6 +643,14 @@ public sealed class Launcher(AppPaths paths, ILauncherUi ui)
         files.DeletePlayed(session);
         files.Complete(session);
         session = null;
+        if (repository.IsLocal && config.Copies)
+        {
+            // Без сервера копия — единственная замена на случай поломки диска, ждать следующей игры ей нельзя.
+            ui.Progress(LauncherStep.Copy);
+            var copies = new SaveCopies(repository.Copies, log);
+            copies.Make(repository.Saves, CopyReason.Played);
+            copies.Trim(config.CopyCount, config.CopyDays);
+        }
         log.Ok("Готово: общая папка восстановлена, сохранения обработаны.");
     }
 

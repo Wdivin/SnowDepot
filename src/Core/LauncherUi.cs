@@ -8,7 +8,7 @@ public enum ConflictChoice { Server, Offline }
 public enum SyncOutcome { Same, Loaded, Sent, Offline }
 
 /// <summary>Крупные шаги для показа хода работы. Стадии сессии подробнее и записываются в манифест.</summary>
-public enum LauncherStep { Recover, Copy, Sync, Restore, Edit, Prepare, Game, Save, Upload, Compact, Switch, Download, Create, Separate }
+public enum LauncherStep { Recover, Copy, Sync, Restore, Edit, Prepare, Game, Save, Upload, Compact, Switch, Download, Create, Separate, Connect }
 
 /// <summary>Снимок сохранений: когда и где сделан и что внутри, если это удалось прочитать.</summary>
 public sealed record SnapshotInfo(string Commit, string Date, string Origin, SaveSummary? Summary)

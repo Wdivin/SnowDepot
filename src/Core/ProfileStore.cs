@@ -33,7 +33,7 @@ public static class ProfileList
     {
         var log = new LogWriter(new SilentUi());
         var repository = new SaveRepository(config, log, new SilentUi());
-        var names = ProfileNames.Known(paths, repository.ServerAddress());
+        var names = repository.Names(paths);
         return Sort(repository.LocalProfiles().Select(id =>
             new ProfileInfo(id, names.Of(id), id == config.ProfileId, ProfileState.Unknown, Describe(config, id, log))));
     }
@@ -45,6 +45,7 @@ public static class ProfileList
     {
         var log = new LogWriter(new SilentUi());
         var repository = new SaveRepository(config, log, new SilentUi());
+        if (repository.IsLocal) return Read(config, paths);
         var heads = ServerHeads.Read(new GitClient(config.Repository, config.Remote, config.NetworkTimeout, log), config, all: true);
         var address = repository.ServerAddress();
         var names = ProfileNames.Refresh(paths, config, address, heads.Names, log);
@@ -82,6 +83,15 @@ public static class ProfileList
         }));
     }
 
+    /// <summary>Имена профилей, которые при последней проверке были только на сервере. Без сети.</summary>
+    public static IReadOnlyList<string> OnlyOnServer(LauncherConfig config, AppPaths paths)
+    {
+        var repository = new SaveRepository(config, new LogWriter(new SilentUi()), new SilentUi());
+        var local = repository.LocalProfiles();
+        var names = repository.Names(paths);
+        return [.. names.Names.Where(x => x.Key != LauncherConfig.MainProfile && !local.Contains(x.Key)).Select(x => x.Value)];
+    }
+
     static SnapshotInfo Describe(LauncherConfig config, string id, LogWriter log) =>
         new SaveRepository(config, log, new SilentUi()).Describe("refs/heads/" + config.ForProfile(id).Branch);
 
@@ -93,10 +103,12 @@ public static class ProfileList
 /// Создание, переименование и удаление профилей. Сервер меняется одной отправкой: ветка профиля и имена
 /// появляются или исчезают вместе. Поэтому нужна связь.
 /// </summary>
-sealed class ProfileStore(AppPaths paths, LauncherConfig config, LogWriter log)
+sealed partial class ProfileStore(AppPaths paths, LauncherConfig config, LogWriter log)
 {
     const string NamesRef = "refs/heads/" + ProfileNames.Branch;
     readonly GitClient git = new(config.Repository, config.Remote, config.NetworkTimeout, log);
+
+    readonly SaveRepository repository = new(config, log, new SilentUi());
 
     string Address => git.Run("remote", "get-url", config.Remote);
 
@@ -107,8 +119,8 @@ sealed class ProfileStore(AppPaths paths, LauncherConfig config, LogWriter log)
         var profile = config.ForProfile(id);
         var branch = "refs/heads/" + profile.Branch;
         Publish(names => Rename(names, id, name), [$"--force-with-lease={branch}:"], [$"{commit}:{branch}"]);
-        git.Run("update-ref", branch, commit);
-        git.Run("update-ref", $"refs/remotes/{config.Remote}/{profile.Branch}", commit);
+        if (!repository.IsLocal) git.Run("update-ref", branch, commit);
+        if (!repository.IsLocal) git.Run("update-ref", $"refs/remotes/{config.Remote}/{profile.Branch}", commit);
         log.Ok($"Профиль {id} создан.");
         return id;
     }
@@ -164,18 +176,31 @@ sealed class ProfileStore(AppPaths paths, LauncherConfig config, LogWriter log)
 
     public ServerHeads ReadServer()
     {
+        if (repository.IsLocal) return new(new Dictionary<string, string>(), null);
         try { return ServerHeads.Read(git, config, all: true); }
         catch (GitException ex) when (ex.RemoteUnavailable) { throw NoConnection(ex); }
     }
 
     static LauncherException NoConnection(GitException ex) =>
-        new("Нет связи с сервером. Создать, переименовать или удалить профиль можно только со связью.", ex);
+        new("Нет связи с сервером, а без неё это не сделать.", ex);
 
     void Publish(Action<ProfileNames> change, string[] leases, string[] refs)
     {
+        if (repository.IsLocal) PublishHere(change, refs);
+        else PublishToServer(change, leases, refs);
+    }
+
+    ProfileNames PublishToServer(Action<ProfileNames> change, string[] leases, string[] refs)
+    {
+        ServerHeads Heads()
+        {
+            try { return ServerHeads.Read(git, config, all: true); }
+            catch (GitException ex) when (ex.RemoteUnavailable) { throw NoConnection(ex); }
+        }
+
         for (var attempt = 1; ; attempt++)
         {
-            var server = ReadServer();
+            var server = Heads();
             var names = ProfileNames.Refresh(paths, config, Address, server.Names, log);
             names.RequireKnownSchema();
             change(names);
@@ -187,9 +212,8 @@ sealed class ProfileStore(AppPaths paths, LauncherConfig config, LogWriter log)
                     config.Remote, $"{commit}:{NamesRef}", .. refs]);
             }
             catch (GitException ex) when (ex.RemoteUnavailable) { throw NoConnection(ex); }
-            catch (GitException) when (attempt < 3 && ReadServer().Names != server.Names) { continue; }
-            names.Remember(paths, Address, commit);
-            return;
+            catch (GitException) when (attempt < 3 && Heads().Names != server.Names) { continue; }
+            return names.Remember(paths, Address, commit);
         }
     }
 

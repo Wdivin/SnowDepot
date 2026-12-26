@@ -13,6 +13,8 @@ public enum ServerState
     Removed,
     /// <summary>На другом компьютере первый профиль перенесли из main в свою ветку, а здесь ещё нет.</summary>
     Moved,
+    /// <summary>Сервера нет: сейвы хранятся только на этом компьютере.</summary>
+    Local,
 }
 
 /// <summary>Где лежит снимок. Unknown — сервер не ответил.</summary>
@@ -35,7 +37,7 @@ public sealed record ServerView(ServerState State, IReadOnlyList<HistoryItem> Ne
     public SnapshotPlace PlaceOf(string commit) =>
         New.Any(x => x.Id == commit) ? SnapshotPlace.Server
         : Unsent.Contains(commit) || Removed.Contains(commit) ? SnapshotPlace.Here
-        : State == ServerState.Unavailable ? SnapshotPlace.Unknown
+        : State is ServerState.Unavailable or ServerState.Local ? SnapshotPlace.Unknown
         : SnapshotPlace.Everywhere;
 
     /// <summary>Обращается к серверу, может занять несколько секунд.</summary>
@@ -43,6 +45,7 @@ public sealed record ServerView(ServerState State, IReadOnlyList<HistoryItem> Ne
     {
         var log = new LogWriter(new SilentUi());
         var repository = new SaveRepository(config, log, new SilentUi());
+        if (repository.IsLocal) return new(ServerState.Local, [], new HashSet<string>(), null, null);
         var address = repository.ServerAddress();
         var catalog = new ServerCatalog(paths, config, address, log);
         var unsent = repository.UnsentSnapshots();
@@ -146,6 +149,16 @@ sealed class ServerCatalog(AppPaths paths, LauncherConfig config, string address
             {
                 Fresh = !SaveRepository.SaveSlots(Git, record.Commit).Any(),
             };
+    }
+
+    /// <summary>Есть ли в последнем снимке ветки папка с сейвами.</summary>
+    public bool HasSaves(string branch, string head)
+    {
+        lock (gate)
+        {
+            Fetch(new Dictionary<string, string> { [branch] = head });
+            return Git.TryRun("rev-parse", "--verify", "--quiet", head + ":remote") is not null;
+        }
     }
 
     /// <summary>Последняя версия небольшого файла из служебной ветки.</summary>

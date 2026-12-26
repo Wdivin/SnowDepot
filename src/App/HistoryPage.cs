@@ -44,8 +44,8 @@ sealed class HistoryPage : UserControl
         profile = FormParts.Command("Новый профиль отсюда…", () => AppHost.Start(CreateProfile()));
         delete = FormParts.Command("Удалить…", () => AppHost.Start(Delete()));
         show = FormParts.Command("Открыть папку", () => host.OpenFolder(Path.GetDirectoryName(Selected!.Id)!));
-        AddSection(HistoryKind.Snapshot, "Снимки", "Появляются после каждой игры и общие для всех твоих компьютеров.");
-        AddSection(HistoryKind.Copy, "Копии", "Архивы на этом компьютере. Делаются перед каждой игрой, старые удаляются сами.");
+        AddSection(HistoryKind.Snapshot, "Снимки", "Появляются после каждой игры.");
+        AddSection(HistoryKind.Copy, "Копии", "Архивы на этом компьютере. Появляются с каждой игрой, старые удаляются сами.");
         AddSection(HistoryKind.Variant, "Отложенные", "Варианты, которые ты не выбрал, когда на двух компьютерах оказались разные сейвы.");
         tabs.SelectionChanged += (_, _) => ShowState();
 
@@ -86,6 +86,7 @@ sealed class HistoryPage : UserControl
     }
 
     Section CurrentSection => sections[Math.Max(0, tabs.SelectedIndex)];
+    bool OnlyHere => server.View?.State == ServerState.Local;
     HistoryItem? Selected => (CurrentSection.List.SelectedItem as ListBoxItem)?.Tag as HistoryItem;
 
     void AddSection(HistoryKind kind, string title, string hint)
@@ -325,13 +326,15 @@ sealed class HistoryPage : UserControl
             _ => " Нынешние не пропадут: они останутся в снимках.",
         };
         var cards = item.Current ? WindowUi.Pair(("Останется", Info(item))) : WindowUi.Pair(("Сейчас", Info(current)), ("Станет", Info(item)));
-        if (AppDialog.Ask(host.Window, "Играть с этих сейвов?", "Следующая игра начнётся с них, и на другом компьютере тоже." + note, cards(), "Выбрать", "Отмена") != 0) return;
+        if (AppDialog.Ask(host.Window, "Играть с этих сейвов?", (OnlyHere ? "Следующая игра начнётся с них." : "Следующая игра начнётся с них, и на другом компьютере тоже.") + note, cards(), "Выбрать", "Отмена") != 0) return;
+        // Во время работы ответа сервера уже нет.
+        var here = OnlyHere;
         var launcher = new Launcher(host.Paths, host.Ui);
         var result = await host.Run(() => launcher.Restore(item));
         if (result == LauncherResult.Success)
         {
             tabs.SelectedIndex = 0;
-            status.Text = $"Следующая игра начнётся с сейвов от {item.Date}. " + (launcher.Unsent
+            status.Text = $"Следующая игра начнётся с сейвов от {item.Date}. " + (here ? "" : launcher.Unsent
                 ? "Они отправятся на сервер, когда появится связь и ты нажмёшь «Отправить» или «Играть»."
                 : "На сервере они тоже последние.");
         }
@@ -362,14 +365,15 @@ sealed class HistoryPage : UserControl
         var editor = new ProgressEditor(summary.Progress);
         if (AppDialog.Ask(host.Window, "Изменить деньги и опыт",
                 $"Изменятся текущие сейвы: {summary.Place ?? "сохранение игры"}, {current.Date}. Прежние останутся в снимках и в копии на этом компьютере. " +
-                "Следующая игра начнётся с новыми значениями, и на другом компьютере тоже." + (view.State == ServerState.Unavailable ? OfflineWarning : ""),
+                (OnlyHere ? "Следующая игра начнётся с новыми значениями." : "Следующая игра начнётся с новыми значениями, и на другом компьютере тоже.") + (view.State == ServerState.Unavailable ? OfflineWarning : ""),
                 editor, "Изменить", "Отмена") != 0 || !editor.Ready) return;
+        var here = OnlyHere;
         var wanted = editor.Value!;
         var launcher = new Launcher(host.Paths, host.Ui);
         var result = await host.Run(() => launcher.Edit(summary.Progress, wanted));
         if (result == LauncherResult.Success)
         {
-            status.Text = "Деньги и опыт изменены" + (launcher.Unsent
+            status.Text = "Деньги и опыт изменены" + (here ? "." : launcher.Unsent
                 ? ". Сейвы отправятся на сервер, когда появится связь и ты нажмёшь «Отправить» или «Играть»."
                 : ", сейвы отправлены на сервер.");
         }
@@ -385,6 +389,7 @@ sealed class HistoryPage : UserControl
         if (AppDialog.Ask(host.Window, "Удалить навсегда?",
                 item.Kind == HistoryKind.Copy
                     ? $"Копия от {item.Date} будет удалена с этого компьютера. Вернуть её будет нельзя."
+                    : OnlyHere ? $"Вариант от {item.Date} будет удалён с этого компьютера. Вернуть его будет нельзя."
                     : $"Вариант от {item.Date} будет удалён с сервера и пропадёт на всех компьютерах. Вернуть его будет нельзя.",
                 WindowUi.Pair(("Удалить", Info(item)))(), "Удалить", "Отмена") != 0) return;
         var history = new SaveHistory(host.Paths, config);

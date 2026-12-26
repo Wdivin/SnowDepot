@@ -94,8 +94,10 @@ public sealed partial class WindowTests
         File.WriteAllText(Path.Combine(box.Shared, "save.cfg"), "5");
         using var screen = new Screen(box);
 
-        await screen.Until(() => screen.Shows("Подпись сейвов"), "подпись");
+        await screen.Until(() => screen.Shows("Где хранить сейвы?"), "место");
         Assert.True(screen.Shows("на свой страх и риск"));
+        await UiThread.Shot(screen.Window, "wizard-place");
+        await screen.Click("Далее");
         await UiThread.Shot(screen.Window, "wizard-git");
         screen.Field("Имя").Text = "";
         await screen.Click("Далее");

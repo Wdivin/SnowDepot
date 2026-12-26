@@ -22,7 +22,7 @@ public sealed class OverviewTests
         Assert.Equal(27, overview.Local!.Summary!.Rank);
         Assert.Equal(Environment.MachineName, overview.Local.Origin);
         Assert.Equal(ServerState.Synchronized, ServerView.Read(box.Paths, overview.Config!).State);
-        Assert.Equal(box.Server, overview.ReadServerAddress());
+        Assert.Equal(box.Server, Overview.ReadServer(overview.Config!).Address);
     }
 
     [Fact]

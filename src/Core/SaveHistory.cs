@@ -27,6 +27,7 @@ public sealed class SaveHistory(AppPaths paths, LauncherConfig config)
         .. new SaveRepository(config, log, new SilentUi()).History(),
         .. new SaveCopies(config.ProfileBackups, log).List().Select(x => new HistoryItem(HistoryKind.Copy, x.File, $"{x.Made:dd.MM.yyyy HH:mm}", x.Reason switch
         {
+            CopyReason.Played => "После игры",
             CopyReason.Restore => "Перед возвратом",
             CopyReason.Edit => "Перед изменением денег и опыта",
             CopyReason.Sync => "Перед загрузкой с сервера",
@@ -35,6 +36,9 @@ public sealed class SaveHistory(AppPaths paths, LauncherConfig config)
             _ => "Перед игрой",
         }, false)),
     ];
+
+    /// <summary>Когда сделана последняя копия выбранного профиля. null — копий нет.</summary>
+    public string? LastCopy => new SaveCopies(config.ProfileBackups, log).List().FirstOrDefault() is { } copy ? $"{copy.Made:dd.MM.yyyy HH:mm}" : null;
 
     /// <summary>Ранг, деньги и карта. Отдельно от списка: чтение сейва занимает заметное время.</summary>
     public SaveSummary? ReadSummary(HistoryItem item) => item.Kind == HistoryKind.Copy

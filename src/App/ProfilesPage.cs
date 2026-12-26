@@ -23,6 +23,8 @@ sealed class ProfilesPage : UserControl
     /// <summary>null — сервер ещё не ответил.</summary>
     bool? connected;
     int request;
+    /// <summary>Сервера нет, профили только здесь.</summary>
+    bool onlyHere;
     /// <summary>Переключение на новую ветку уже пробовали.</summary>
     bool followed;
 
@@ -87,10 +89,12 @@ sealed class ProfilesPage : UserControl
         {
             resolved = LauncherConfig.Resolve(host.LoadSettings(), host.Paths);
             if (!AppHost.HasRepository(resolved.Repository)) throw new LauncherException("Профили появятся, когда будет настроен личный репозиторий.");
-            var local = await Task.Run(() => ProfileList.Read(resolved, host.Paths));
+            var (local, here) = await Task.Run(() => (ProfileList.Read(resolved, host.Paths), Overview.ReadServer(resolved).OnlyHere));
             if (id != request) return;
-            config = resolved;
+            (config, onlyHere) = (resolved, here);
+            if (here) connected = true;
             Show(local);
+            if (here) return;
         }
         catch (Exception ex) when (AppHost.IsExpected(ex))
         {
@@ -222,7 +226,7 @@ sealed class ProfilesPage : UserControl
         if (config is null || host.Busy) return;
         var names = ProfileNames.Known(host.Paths);
         var editor = new ProfileEditor(names, null, host.Window, names.Of(config.ProfileId));
-        if (AppDialog.Ask(host.Window, "Новый профиль", "Он сразу станет выбранным и появится на других компьютерах. Остальные профили не изменятся.",
+        if (AppDialog.Ask(host.Window, "Новый профиль", (onlyHere ? "Он сразу станет выбранным. " : "Он сразу станет выбранным и появится на других компьютерах. ") + "Остальные профили не изменятся.",
                 editor, "Создать", "Отмена") != 0 || !editor.Ready) return;
         var (name, source) = (editor.Value, editor.Source);
         if (await Do(x => x.CreateProfile(name, source), "Профиль не создан") is not null) host.Go("home");
@@ -232,7 +236,7 @@ sealed class ProfilesPage : UserControl
     {
         if (Selected is not { } profile || host.Busy) return;
         var editor = new ProfileEditor(ProfileNames.Known(host.Paths), profile.Id);
-        if (AppDialog.Ask(host.Window, "Переименовать профиль", "Новое имя появится и на других компьютерах.", editor, "Переименовать", "Отмена") != 0 || !editor.Ready) return;
+        if (AppDialog.Ask(host.Window, "Переименовать профиль", onlyHere ? "Сейвы и история не изменятся." : "Новое имя появится и на других компьютерах.", editor, "Переименовать", "Отмена") != 0 || !editor.Ready) return;
         var name = editor.Value;
         if (await Do(x => x.RenameProfile(profile.Id, name), "Профиль не переименован") is not null) status.Text = "Профиль переименован.";
     }
@@ -240,7 +244,7 @@ sealed class ProfilesPage : UserControl
     async Task Delete()
     {
         if (Selected is not { } profile || host.Busy) return;
-        var text = profile.State == ProfileState.Removed
+        var text = onlyHere ? "Профиль пропадёт вместе со всей историей, вернуть её будет нельзя." : profile.State == ProfileState.Removed
             ? "На сервере его уже нет. Профиль пропадёт и с этого компьютера вместе с историей, вернуть её будет нельзя."
             : "Профиль пропадёт с сервера вместе со всей историей, вернуть её будет нельзя.";
         if (AppDialog.Ask(host.Window, $"Удалить профиль «{profile.Name}»?", text + " Последние сейвы останутся на этом компьютере в папке копий.",

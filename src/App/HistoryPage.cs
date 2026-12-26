@@ -51,7 +51,7 @@ sealed class HistoryPage : UserControl
 
         var top = new StackPanel();
         top.Children.Add(title);
-        server = new ServerBar(host, expected => AppHost.Start(Sync(expected)), () => { status.Text = ""; AppHost.Start(CheckServer()); }) { Margin = new Thickness(0, 0, 0, 12), Visibility = Visibility.Collapsed };
+        server = new ServerBar(host, expected => AppHost.Start(Sync(expected)), () => { status.Text = ""; AppHost.Start(CheckServer()); }, () => AppHost.Start(Follow())) { Margin = new Thickness(0, 0, 0, 12), Visibility = Visibility.Collapsed };
         server.Changed += ShowServer;
         top.Children.Add(server);
         var bottom = new StackPanel { Margin = new Thickness(0, 12, 0, 0) };
@@ -287,6 +287,13 @@ sealed class HistoryPage : UserControl
 
     // ---- действия ----
 
+    async Task Follow()
+    {
+        var launcher = new Launcher(host.Paths, host.Ui);
+        if (await host.Run(launcher.FollowSeparation) != LauncherResult.Success)
+            AppDialog.Tell(host.Window, "Не удалось переключиться", launcher.LastError ?? "Подробности в журнале.");
+    }
+
     async Task Sync(string? expected)
     {
         if (host.Busy) return;
@@ -425,7 +432,7 @@ sealed class HistoryPage : UserControl
         var (canRestore, canEdit, why) = Allowed(item);
         restore.IsEnabled = !host.Busy && canRestore;
         edit.IsEnabled = !host.Busy && canEdit;
-        profile.IsEnabled = !host.Busy && item is not null && server.View is { State: not ServerState.Unavailable };
+        profile.IsEnabled = !host.Busy && item is not null && server.View is { State: not (ServerState.Unavailable or ServerState.Moved) };
         reason.Text = host.Busy ? "" : why;
         reason.Visibility = reason.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         edit.Visibility = CurrentSection.Kind == HistoryKind.Snapshot ? Visibility.Visible : Visibility.Collapsed;
@@ -440,6 +447,7 @@ sealed class HistoryPage : UserControl
         if (server.View is not { } view) return (false, false, "Выбор и правка откроются после проверки сервера.");
         if (view.State == ServerState.Removed)
             return (false, false, "Профиля на сервере больше нет. Верни его кнопкой «Вернуть на сервер» или создай новый профиль из этих сейвов.");
+        if (view.State == ServerState.Moved) return (false, false, "Сначала этот компьютер должен переключиться на новую ветку.");
         var remote = view.New.Any(x => x.Id == item?.Id);
         // Текущий снимок тоже можно выбрать, если на сервере уже другой: тогда последним станет он.
         var restore = item is not null && (!item.Current || view.State is ServerState.NewerOnServer or ServerState.Diverged) &&

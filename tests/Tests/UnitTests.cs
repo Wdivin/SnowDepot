@@ -42,4 +42,24 @@ public sealed class LogTests
         new LogWriter(ui).Info("fatal: https://name:secret@github.com/x/y.git not found");
         Assert.Equal("fatal: https://***@github.com/x/y.git not found", Assert.Single(ui.Messages));
     }
+
+    [Fact]
+    public async Task Briefly_opened_file_is_still_replaced()
+    {
+        var file = Path.Combine(Path.GetTempPath(), "SnowDepot-tests-" + Guid.NewGuid().ToString("N") + ".json");
+        try
+        {
+            AtomicFile.Write(file, "1");
+            Task write;
+            using (new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read))
+            {
+                write = Task.Run(() => AtomicFile.Write(file, "2"));
+                await Task.Delay(300);
+                Assert.False(write.IsCompleted);
+            }
+            await write;
+            Assert.Equal("2", File.ReadAllText(file));
+        }
+        finally { File.Delete(file); }
+    }
 }

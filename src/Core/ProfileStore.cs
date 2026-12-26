@@ -49,6 +49,12 @@ public static class ProfileList
         var address = repository.ServerAddress();
         var names = ProfileNames.Refresh(paths, config, address, heads.Names, log);
         var local = repository.LocalProfiles();
+        if (names.First is not null)
+        {
+            if (local.Contains(LauncherConfig.MainProfile)) throw new MainMovedException();
+            // В main только описание.
+            heads = heads with { Profiles = heads.Profiles.Where(x => x.Key != LauncherConfig.MainProfile).ToDictionary() };
+        }
         var states = local.ToDictionary(x => x, x => new SaveRepository(config.ForProfile(x), log, new SilentUi()).CompareWith(heads).State switch
         {
             ServerState.Synchronized => ProfileState.Synchronized,
@@ -97,7 +103,7 @@ sealed class ProfileStore(AppPaths paths, LauncherConfig config, LogWriter log)
     /// <summary>Отправляет первый снимок профиля. Возвращает номер.</summary>
     public string Create(string name, string commit)
     {
-        var id = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(4));
+        var id = NewId();
         var profile = config.ForProfile(id);
         var branch = "refs/heads/" + profile.Branch;
         Publish(names => Rename(names, id, name), [$"--force-with-lease={branch}:"], [$"{commit}:{branch}"]);
@@ -106,6 +112,35 @@ sealed class ProfileStore(AppPaths paths, LauncherConfig config, LogWriter log)
         log.Ok($"Профиль {id} создан.");
         return id;
     }
+
+    /// <summary>Первый профиль нового репозитория. В main сразу попадает только описание.</summary>
+    /// <param name="id">Номер профиля, его ветка уже есть здесь.</param>
+    /// <param name="commit">Его первый снимок.</param>
+    /// <param name="readme">Снимок с описанием.</param>
+    public void Found(string id, string commit, string readme)
+    {
+        var (main, branch) = ("refs/heads/" + config.MainBranch, "refs/heads/" + config.ForProfile(id).Branch);
+        Publish(names => names.Separate(id), [$"--force-with-lease={main}:", $"--force-with-lease={branch}:"], [$"{readme}:{main}", $"{commit}:{branch}"]);
+    }
+
+    /// <summary>
+    /// Переносит на сервере первый профиль из main в свою ветку вместе с историей и отложенными вариантами.
+    /// Всё меняется одной отправкой: если на сервере успело появиться новое, не меняется ничего.
+    /// </summary>
+    /// <returns>Номер, который получил профиль.</returns>
+    public string Separate(SaveRepository first)
+    {
+        var (head, variants) = first.FetchFirst();
+        var id = NewId();
+        var (main, branch, backup) = ("refs/heads/" + config.MainBranch, "refs/heads/" + config.ForProfile(id).Branch, $"refs/heads/profile-backup/{id}/");
+        Publish(names => names.Separate(id),
+            [$"--force-with-lease={main}:{head}", $"--force-with-lease={branch}:", .. variants.Select(x => $"--force-with-lease=refs/heads/backup/{x.Key}:{x.Value}")],
+            [$"{first.ReadmeCommit()}:{main}", $"{head}:{branch}", .. variants.SelectMany(x => new[] { $"{x.Value}:{backup}{x.Key}", $":refs/heads/backup/{x.Key}" })]);
+        log.Ok($"Первый профиль перенесён в ветку {config.ForProfile(id).Branch}.");
+        return id;
+    }
+
+    public static string NewId() => Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(4));
 
     public void Rename(string id, string name) => Publish(names => Rename(names, id, name), [], []);
 

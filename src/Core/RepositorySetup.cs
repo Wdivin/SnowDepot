@@ -33,32 +33,75 @@ public sealed class RepositorySetup(AppPaths paths, ILauncherUi ui)
         log.Ok("Личный репозиторий скопирован и проверен. Прежняя папка не изменена.");
     }
 
-    /// <summary>Загружает репозиторий с сервера.</summary>
-    public void Clone(string address, LauncherConfig target)
+    /// <summary>Загружает репозиторий с сервера. Из нескольких профилей — первый, остальные загрузятся, когда их выберут.</summary>
+    /// <returns>Ветка для настроек: она нужна, если сейвы лежат не в своей ветке профиля.</returns>
+    public string Clone(string address, LauncherConfig target)
     {
         address = CheckAddress(address);
         using var hold = SessionLock.Acquire(paths);
         RequireNoSession(target);
         RequireTarget(target);
+        var main = target.MainBranch;
         Place(target.Repository, folder =>
         {
             Directory.CreateDirectory(folder);
+            var git = new GitClient(folder, target.Remote, SignInTime, log);
+            git.Run("init", "--quiet", "-b", main);
             // Преобразование строк отключается до первой записи файлов на диск.
+            git.Run("config", "core.autocrlf", "false");
+            git.Run("remote", "add", target.Remote, address);
             try
             {
-                new GitClient(folder, target.Remote, SignInTime, log).RunNetworkDirect(
-                    "clone", "--progress", "--config", "core.autocrlf=false", "--origin", target.Remote,
-                    "--single-branch", "--no-tags", "--branch", target.Branch, "--", address, ".");
+                var (heads, usual) = ReadHeads(git, target.Remote);
+                if (heads.Count == 0) throw new LauncherException("Репозиторий на сервере пустой. Чтобы отправить в него сейвы игры, выбери «Репозиторий новый и пустой».");
+                string branch;
+                if (heads.Contains(ProfileNames.Branch) && ReadNames(git, target.Remote) is { First: { } first } names)
+                    branch = names.Names.OrderBy(x => x.Key != first).ThenBy(x => x.Value, StringComparer.CurrentCultureIgnoreCase)
+                        .Select(x => LauncherConfig.ProfilePrefix + x.Key).FirstOrDefault(heads.Contains) ?? throw NoSaves();
+                else
+                {
+                    // Основную ветку могли назвать и по-другому.
+                    if (!heads.Contains(main) && usual is not null && heads.Contains(usual)) main = usual;
+                    branch = heads.Contains(main) ? main : throw NoSaves();
+                }
+                var remote = $"refs/remotes/{target.Remote}/{branch}";
+                git.RunNetworkDirect("fetch", "--progress", "--no-tags", target.Remote, $"+refs/heads/{branch}:{remote}");
+                if (git.TryRun("rev-parse", "--verify", "--quiet", remote + ":remote") is null) throw NoSaves();
+                git.Run("symbolic-ref", "HEAD", "refs/heads/" + branch);
+                git.Run("reset", "--quiet", "--hard", remote);
             }
             catch (GitException ex) { throw Unreachable(ex); }
-            // Остальные профили загрузятся, когда их выберут. Но отправленное должно запоминаться для любой ветки.
-            new GitClient(folder, target.Remote, target.NetworkTimeout, log).Run("config", $"remote.{target.Remote}.fetch", $"+refs/heads/*:refs/remotes/{target.Remote}/*");
         });
-        var repository = new SaveRepository(target, log, ui);
+        var repository = new SaveRepository((target with { MainBranch = main }).ForRepository(target.Repository), log, ui);
         repository.Validate(checkServer: false);
         repository.ValidateSnapshot();
         log.Ok("Личный репозиторий загружен.");
+        return main;
     }
+
+    /// <summary>Ветки сервера и та из них, которая там считается основной.</summary>
+    static (HashSet<string> Heads, string? Usual) ReadHeads(GitClient git, string remote)
+    {
+        const string root = "refs/heads/";
+        var heads = new HashSet<string>();
+        string? usual = null;
+        foreach (var line in git.RunNetworkDirect("ls-remote", "--symref", remote, "HEAD", root + "*").Split('\n'))
+        {
+            var parts = line.Trim().Split('\t');
+            if (parts.Length != 2) continue;
+            if (parts[0].StartsWith("ref: " + root, StringComparison.Ordinal)) usual = parts[0][("ref: " + root).Length..];
+            else if (parts[1].StartsWith(root, StringComparison.Ordinal)) heads.Add(parts[1][root.Length..]);
+        }
+        return (heads, usual);
+    }
+
+    static ProfileNames ReadNames(GitClient git, string remote)
+    {
+        git.RunNetworkDirect("fetch", "--no-tags", "--refmap=", remote, "refs/heads/" + ProfileNames.Branch);
+        return ProfileNames.Parse(git.Run("cat-file", "blob", "FETCH_HEAD:" + ProfileNames.FileName));
+    }
+
+    static LauncherException NoSaves() => new("В этом репозитории нет сейвов SnowRunner. Проверь адрес.");
 
     /// <summary>
     /// Первый репозиторий игрока: сейвы берутся из общей папки игры и отправляются на пустой сервер.
@@ -77,7 +120,9 @@ public sealed class RepositorySetup(AppPaths paths, ILauncherUi ui)
         {
             Directory.CreateDirectory(folder);
             var git = new GitClient(folder, target.Remote, SignInTime, log);
-            git.Run("init", "--quiet", "-b", target.Branch);
+            var id = ProfileStore.NewId();
+            var created = target.ForProfile(id) with { Repository = folder };
+            git.Run("init", "--quiet", "-b", created.Branch);
             git.Run("remote", "add", target.Remote, address);
             string heads;
             try { heads = git.RunNetworkDirect("ls-remote", "--heads", target.Remote); }
@@ -85,15 +130,15 @@ public sealed class RepositorySetup(AppPaths paths, ILauncherUi ui)
             if (heads.Length > 0)
                 throw new LauncherException("Репозиторий на сервере не пустой. Если в нём твои сейвы, выбери загрузку с сервера, иначе создай новый пустой репозиторий.");
 
-            var repository = new SaveRepository(target with { Repository = folder }, log, ui);
+            var repository = new SaveRepository(created, log, ui);
             repository.ApplyGitConfig();
             repository.ValidateIdentity();
             new FileTree(log).Mirror(target.SharedSaves, repository.Saves);
             repository.CommitAll();
-            try { git.RunNetworkDirect("push", "--progress", "--set-upstream", target.Remote, target.Branch); }
+            try { new ProfileStore(paths, created, log).Found(id, git.Run("rev-parse", "HEAD"), repository.ReadmeCommit()); }
             catch (GitException ex) { throw Unreachable(ex); }
         });
-        new SaveRepository(target, log, ui).Validate(checkServer: false);
+        new SaveRepository(target.ForRepository(target.Repository), log, ui).Validate(checkServer: false);
         log.Ok("Личный репозиторий создан, сейвы отправлены.");
     }
 
@@ -105,7 +150,7 @@ public sealed class RepositorySetup(AppPaths paths, ILauncherUi ui)
     }
 
     static LauncherException Unreachable(GitException ex) =>
-        new("Сервер не принял запрос. Проверь адрес репозитория, ветку, интернет и вход в аккаунт. Подробности в журнале.", ex);
+        new("Сервер не принял запрос. Проверь адрес репозитория, интернет и вход в аккаунт. Подробности в журнале.", ex);
 
     void RequireNoSession(LauncherConfig target)
     {

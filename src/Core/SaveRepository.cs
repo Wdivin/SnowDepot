@@ -25,7 +25,8 @@ sealed partial class SaveRepository
     /// <summary>Пометка первого снимка профиля.</summary>
     const string NewSuffix = "[new]";
 
-    readonly LauncherConfig config;
+    /// <summary>Меняется один раз: когда первый профиль переходит из main в свою ветку.</summary>
+    LauncherConfig config;
     readonly LogWriter log;
     readonly ILauncherUi ui;
     readonly GitClient git;
@@ -176,6 +177,17 @@ sealed partial class SaveRepository
     /// <summary>Загружает историю сервера. Текущие сейвы не меняются.</summary>
     (string Local, string Server) Fetch()
     {
+        try { return FetchBranch(); }
+        catch (MainMovedException)
+        {
+            FollowFirst();
+            return FetchBranch();
+        }
+    }
+
+    (string Local, string Server) FetchBranch()
+    {
+        var before = IsMain ? git.TryRun("rev-parse", "--verify", "--quiet", RemoteRef) : null;
         try
         {
             git.RunNetwork("fetch", "--progress", "--no-auto-maintenance", "--prune", config.Remote,
@@ -185,6 +197,7 @@ sealed partial class SaveRepository
         {
             throw new ProfileRemovedException(ex);
         }
+        RequireSaves(before);
         RequireBranch();
         var local = git.Run("rev-parse", "HEAD");
         var server = git.Run("rev-parse", RemoteRef);
@@ -550,7 +563,14 @@ sealed partial class SaveRepository
             ui.Progress(LauncherStep.Upload);
             try
             {
-                git.RunNetwork("push", "--progress", config.Remote, $"{RemoteBranch}:{RemoteBranch}");
+                try { git.RunNetwork("push", "--progress", config.Remote, $"{RemoteBranch}:{RemoteBranch}"); }
+                catch (GitException ex) when (!ex.RemoteUnavailable && IsMain)
+                {
+                    // Пока шла игра, на другом компьютере первый профиль могли перенести в свою ветку.
+                    var (_, server) = Fetch();
+                    if (IsMain || git.TryRun("merge-base", "--is-ancestor", server, "HEAD") is null) throw;
+                    git.RunNetwork("push", "--progress", config.Remote, $"{RemoteBranch}:{RemoteBranch}");
+                }
             }
             catch (GitException ex) when (ex.RemoteUnavailable)
             {

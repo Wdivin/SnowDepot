@@ -14,7 +14,7 @@ public sealed partial class HomePage : UserControl
     {
         this.host = host;
         InitializeComponent();
-        server = new ServerBar(host, expected => AppHost.Start(Execute(x => x.Sync(expected))), () => AppHost.Start(Refresh()));
+        server = new ServerBar(host, expected => AppHost.Start(Execute(x => x.Sync(expected))), () => AppHost.Start(Refresh()), () => AppHost.Start(Execute(x => x.FollowSeparation())));
         ServerPlace.Child = server;
         host.Ui.Progressed += ShowStep;
         host.BusyChanged += ShowBusy;
@@ -86,6 +86,10 @@ public sealed partial class HomePage : UserControl
                 Notice("SnowDepot не установлен", "Установка создаст ярлык в меню «Пуск» и на рабочем столе. Настройки и сейвы останутся на месте, а этот файл можно будет удалить.",
                     ("Установить", () => host.Install(desktopShortcut: true)), ("Оставить так", DeclineInstall));
                 break;
+            case OverviewState.Ready when overview.InMain && host.LoadSettings().App.OfferSeparate:
+                Notice("Сейвы лежат в общей ветке main", "Первому профилю можно дать свою ветку, как у остальных. Сейвы не изменятся, а на странице репозитория появится описание.",
+                    ("Перенести…", () => AppHost.Start(Separate())), ("Оставить так", DeclineSeparate));
+                break;
             default:
                 NoticeCard.Visibility = Visibility.Collapsed;
                 break;
@@ -104,6 +108,18 @@ public sealed partial class HomePage : UserControl
             NoticeButtons.Children.Add(button);
         }
         NoticeCard.Visibility = Visibility.Visible;
+    }
+
+    async Task Separate()
+    {
+        if (await SeparateDialog.Run(host) is not null) await Refresh();
+    }
+
+    void DeclineSeparate()
+    {
+        var settings = host.LoadSettings();
+        settings.App.OfferSeparate = false;
+        host.SaveSettings(settings);
     }
 
     void DeclineInstall()
@@ -168,6 +184,7 @@ public sealed partial class HomePage : UserControl
         LauncherStep.Game => ("Игра запущена", "Когда выйдешь из игры, сейвы сохранятся сами. Не закрывай SnowDepot."),
         LauncherStep.Save => ("Сохраняю прогресс", "Не выключай компьютер."),
         LauncherStep.Upload => ("Отправляю сейвы на сервер", ""),
+        LauncherStep.Separate => ("Переношу профиль в отдельную ветку", "Сейвы при этом не меняются."),
         LauncherStep.Create => ("Создаю профиль", ""),
         LauncherStep.Download => ("Загружаю профиль с сервера", "Первый раз это может занять пару минут."),
         LauncherStep.Switch => ("Меняю профиль", ""),

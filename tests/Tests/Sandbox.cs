@@ -204,6 +204,13 @@ public sealed class Sandbox : IDisposable
 
     // ---- подготовка прерванных сессий ----
 
+    /// <summary>Манифест идущей сессии. Пусто, если его сейчас нет или он как раз меняется.</summary>
+    public string ReadManifest()
+    {
+        try { return File.Exists(Manifest) ? File.ReadAllText(Manifest) : ""; }
+        catch (IOException) { return ""; }
+    }
+
     /// <summary>Манифест в том виде, в каком его пишет скрипт, включая BOM.</summary>
     public void WriteManifest(string id, string stage, bool originalExisted = true, int schema = 2, bool offline = false, string? user = null)
     {

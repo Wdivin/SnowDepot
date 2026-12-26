@@ -11,6 +11,8 @@ public enum ServerState
     Unavailable,
     /// <summary>Профиль удалили на другом компьютере.</summary>
     Removed,
+    /// <summary>На другом компьютере первый профиль перенесли из main в свою ветку, а здесь ещё нет.</summary>
+    Moved,
 }
 
 /// <summary>Где лежит снимок. Unknown — сервер не ответил.</summary>
@@ -47,7 +49,11 @@ public sealed record ServerView(ServerState State, IReadOnlyList<HistoryItem> Ne
         var (state, head) = repository.CompareWithServer(out var names);
         if (state != ServerState.Unavailable)
         {
-            try { ProfileNames.Refresh(paths, config, address, names, log); }
+            try
+            {
+                if (ProfileNames.Refresh(paths, config, address, names, log).First is not null && config.Branch == config.MainBranch)
+                    return new(ServerState.Moved, [], unsent, null, null);
+            }
             catch (Exception ex) when (ex is GitException or LauncherException or IOException or UnauthorizedAccessException) { /* Имена останутся прежними. */ }
         }
         if (state == ServerState.Removed) return new(state, [], repository.Snapshots().Select(x => x.Commit).ToHashSet(), null, null);

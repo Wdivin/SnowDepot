@@ -23,6 +23,8 @@ sealed class ProfilesPage : UserControl
     /// <summary>null — сервер ещё не ответил.</summary>
     bool? connected;
     int request;
+    /// <summary>Переключение на новую ветку уже пробовали.</summary>
+    bool followed;
 
     public ProfilesPage(AppHost host)
     {
@@ -105,6 +107,12 @@ sealed class ProfilesPage : UserControl
             if (id != request) return;
             connected = true;
             Show(all);
+        }
+        catch (MainMovedException) when (!followed)
+        {
+            // Первый профиль перенесли на другом компьютере. После переключения список прочитается снова.
+            followed = true;
+            if (id == request && !host.Busy) await host.Run(new Launcher(host.Paths, host.Ui).FollowSeparation);
         }
         catch (Exception ex) when (AppHost.IsExpected(ex))
         {
@@ -275,7 +283,7 @@ sealed class ProfilesPage : UserControl
             : connected is null ? "Проверяю сервер…"
             : connected == false ? "Нет связи с сервером: сейчас можно только выбрать профиль с этого компьютера."
             : item is null ? ""
-            : item.Id == LauncherConfig.MainProfile ? "Первый профиль удалить нельзя."
+            : item.Id == LauncherConfig.MainProfile ? "Этот профиль лежит в ветке main. Чтобы удалить его, сначала перенеси его в свою ветку: кнопка в настройках, на вкладке «Сервер»."
             : item.Selected ? "Чтобы удалить этот профиль, сначала выбери другой."
             : item.State == ProfileState.ServerOnly ? "Сейвы этого профиля загрузятся, когда ты его выберешь."
             : "";

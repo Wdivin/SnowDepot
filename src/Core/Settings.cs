@@ -121,6 +121,9 @@ public sealed class AppSettings
     /// <summary>При запуске открывать список профилей, если их несколько.</summary>
     public bool AskProfile { get; set; }
 
+    /// <summary>Предлагать перенос первого профиля из main в свою ветку.</summary>
+    public bool OfferSeparate { get; set; } = true;
+
     /// <summary>Предлагать установку, если программа запущена из случайной папки.</summary>
     public bool OfferInstall { get; set; } = true;
 }
@@ -146,7 +149,7 @@ public sealed class LogSettings
 /// <summary>Проверенные настройки с подставленными папками по умолчанию.</summary>
 public sealed partial record LauncherConfig
 {
-    /// <summary>Номер профиля, который был до появления остальных. Его ветка задана в настройках.</summary>
+    /// <summary>Номер первого профиля, пока он лежит в main. После переноса номер у него такой же, как у остальных.</summary>
     public const string MainProfile = "main";
 
     /// <summary>Ветки остальных профилей: profile/номер.</summary>
@@ -164,7 +167,7 @@ public sealed partial record LauncherConfig
     /// <summary>Ветка выбранного профиля.</summary>
     public required string Branch { get; init; }
 
-    /// <summary>Ветка первого профиля.</summary>
+    /// <summary>Ветка с описанием. В репозиториях прежних версий в ней лежит первый профиль.</summary>
     public required string MainBranch { get; init; }
     public required string? UserName { get; init; }
     public required string? UserEmail { get; init; }
@@ -187,7 +190,7 @@ public sealed partial record LauncherConfig
 
     public string ProfileId => Branch == MainBranch ? MainProfile : Branch[ProfilePrefix.Length..];
 
-    /// <summary>Копии выбранного профиля. У первого они лежат прямо в папке копий, как и раньше.</summary>
+    /// <summary>Копии выбранного профиля. Пока первый лежит в main, его копии лежат прямо в папке копий, как и раньше.</summary>
     public string ProfileBackups => Branch == MainBranch ? Backups : Path.Combine(Backups, Branch.Replace('/', '-'));
 
     public LauncherConfig ForProfile(string id) => this with { Branch = id == MainProfile ? MainBranch : ProfilePrefix + id };

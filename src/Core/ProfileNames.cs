@@ -15,7 +15,13 @@ public sealed class ProfileNames
     public const int MaxLength = 30;
     const int CurrentSchema = 1;
 
+    /// <summary>Первый профиль лежит не в main. Версии, которые этого не знают, менять такую запись не должны.</summary>
+    const int SeparateSchema = 2;
+
     public int SchemaVersion { get; set; } = CurrentSchema;
+
+    /// <summary>Номер, который первый профиль получил при переходе из main в свою ветку. null — он ещё в main.</summary>
+    public string? First { get; set; }
 
     /// <summary>Номер профиля и его имя.</summary>
     public Dictionary<string, string> Names { get; set; } = [];
@@ -41,19 +47,32 @@ public sealed class ProfileNames
 
     Dictionary<string, string> past = [];
 
+    /// <summary>Профили на сервере. Пока первый в main, имени у него может и не быть.</summary>
+    IEnumerable<string> Ids => First is null ? Names.Keys.Append(LauncherConfig.MainProfile).Distinct() : Names.Keys;
+
     /// <summary>Сколько профилей известно, включая первый.</summary>
-    public int Count => Names.Keys.Append(LauncherConfig.MainProfile).Distinct().Count();
+    public int Count => Math.Max(1, Ids.Count());
+
+    /// <summary>Записывает, что первый профиль теперь в своей ветке. Имя остаётся прежним.</summary>
+    public void Separate(string id)
+    {
+        if (First is not null) throw new MainMovedException();
+        Names[id] = Of(LauncherConfig.MainProfile);
+        Names.Remove(LauncherConfig.MainProfile);
+        (First, SchemaVersion) = (id, SeparateSchema);
+    }
 
     public string Of(string id) => Names.GetValueOrDefault(id) ?? past.GetValueOrDefault(id) ??
-        (id == LauncherConfig.MainProfile ? MainName : "Профиль " + id);
+        (id == LauncherConfig.MainProfile ? First is null ? MainName : Of(First) : "Профиль " + id);
 
     public string ToJson() => JsonSerializer.Serialize(this, Settings.Json);
 
-    static ProfileNames Parse(string json)
+    internal static ProfileNames Parse(string json)
     {
         try
         {
-            if (JsonSerializer.Deserialize<ProfileNames>(json, Settings.Json) is { Names: not null } names) return names;
+            if (JsonSerializer.Deserialize<ProfileNames>(json, Settings.Json) is { Names: not null } names &&
+                (names.First is null || LauncherConfig.IsProfileBranch(LauncherConfig.ProfilePrefix + names.First))) return names;
         }
         catch (JsonException) { /* Причина ниже. */ }
         throw new LauncherException("Не удалось прочитать имена профилей с сервера.");
@@ -62,7 +81,7 @@ public sealed class ProfileNames
     /// <summary>Другая версия программы могла записать то, чего эта не понимает и потеряла бы.</summary>
     public void RequireKnownSchema()
     {
-        if (SchemaVersion != CurrentSchema) throw new LauncherException("Профили изменены более новой версией SnowDepot. Обнови программу и повтори.");
+        if (SchemaVersion is not (CurrentSchema or SeparateSchema)) throw new LauncherException("Профили изменены более новой версией SnowDepot. Обнови программу и повтори.");
     }
 
     /// <summary>Имя без лишних пробелов. Ошибка, если оно не подходит.</summary>
@@ -76,7 +95,7 @@ public sealed class ProfileNames
     }
 
     /// <summary>Занято ли имя другим профилем.</summary>
-    public bool IsTaken(string name, string? except = null) => Names.Keys.Append(LauncherConfig.MainProfile).Distinct()
+    public bool IsTaken(string name, string? except = null) => Ids
         .Any(x => x != except && Of(x).Equals(name, StringComparison.CurrentCultureIgnoreCase));
 
     /// <summary>Имена с прошлой проверки, без сети. null вместо адреса — не сверять, от какого они сервера.</summary>

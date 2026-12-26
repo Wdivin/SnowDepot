@@ -9,6 +9,9 @@ sealed class ServerBar : DockPanel
 {
     readonly AppHost host;
     readonly Action<string?> run;
+    readonly Action follow;
+    /// <summary>Переключение уже начиналось. После неудачи его повторяет игрок, а не программа.</summary>
+    bool followed;
     readonly TextBlock mark = AppDialog.Styled("Text", "");
     readonly TextBlock title = AppDialog.Styled("Text", "");
     readonly TextBlock details = AppDialog.Styled("Secondary", "");
@@ -20,8 +23,10 @@ sealed class ServerBar : DockPanel
     /// <param name="host">Приложение.</param>
     /// <param name="run">Загружает или отправляет сейвы. Получает снимок сервера, на который согласился игрок.</param>
     /// <param name="refresh">Проверяет сервер снова.</param>
-    public ServerBar(AppHost host, Action<string?> run, Action refresh)
+    /// <param name="follow">Переключает компьютер на новую ветку первого профиля.</param>
+    public ServerBar(AppHost host, Action<string?> run, Action refresh, Action follow)
     {
+        this.follow = follow;
         this.host = host;
         this.run = run;
         sync = FormParts.Command("", () => AppHost.Start(Sync()));
@@ -91,6 +96,9 @@ sealed class ServerBar : DockPanel
             case ServerState.Removed:
                 Show("!", "Профиля на сервере больше нет", "Его удалили на другом компьютере. Здесь сейвы целы.", "Вернуть на сервер", caution);
                 break;
+            case ServerState.Moved:
+                Show("!", "Сейвы перенесли в отдельную ветку", "Это сделали на другом компьютере, сами сейвы прежние. Осталось переключить этот.", "Переключить", caution);
+                break;
             case ServerState.Unavailable:
                 Show("!", "Нет связи с сервером", view.HasNewer
                     ? $"При прошлой проверке на сервере было {New(view)}."
@@ -101,6 +109,11 @@ sealed class ServerBar : DockPanel
                 break;
         }
         Changed?.Invoke();
+        if (view?.State == ServerState.Moved && !followed && !host.Busy)
+        {
+            followed = true;
+            follow();
+        }
         return view?.State;
     }
 
@@ -114,6 +127,11 @@ sealed class ServerBar : DockPanel
     async Task Sync()
     {
         if (View is not { } view || config is null || host.Busy) return;
+        if (view.State == ServerState.Moved)
+        {
+            follow();
+            return;
+        }
         if (view.State != ServerState.NewerOnServer)
         {
             run(null);

@@ -78,6 +78,23 @@ sealed partial class SaveCopies(string folder, LogWriter log)
         }
     }
 
+    /// <summary>Переносит копии в другую папку. Что не удалось перенести, остаётся на месте.</summary>
+    public void MoveTo(string target)
+    {
+        foreach (var copy in List())
+        {
+            try
+            {
+                Directory.CreateDirectory(target);
+                File.Move(copy.File, Path.Combine(target, Path.GetFileName(copy.File)));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                log.Warn($"Копия {Path.GetFileName(copy.File)} осталась в прежней папке: {ex.Message}");
+            }
+        }
+    }
+
     /// <summary>Удаляет лишние и старые копии. Самая новая остаётся всегда.</summary>
     public void Trim(int count, int days)
     {

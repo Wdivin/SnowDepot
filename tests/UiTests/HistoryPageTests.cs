@@ -254,6 +254,7 @@ public sealed partial class WindowTests
         }
         Sandbox.Git(box.Repo, "push", "--quiet", "--force", "origin", "main");
         Assert.Equal(LauncherResult.Success, new Launcher(box.Paths, new SilentUi()).RenameProfile("main", "Андрей"));
+        Assert.Equal(LauncherResult.Success, new Launcher(box.Paths, new SilentUi()).Separate());
         var older = new SaveHistory(box.Paths, LauncherConfig.Resolve(box.Settings, box.Paths)).Read().Where(x => x.Kind == HistoryKind.Snapshot).ToArray()[3];
         AddProfile("Маша", new ProfileSource.Saves(older), "2026-12-20T18:20:00");
         AddProfile("Хардкор", new ProfileSource.NewGame(true), "2026-12-22T20:00:00");

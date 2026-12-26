@@ -224,10 +224,10 @@ sealed class AppHost
             return;
         }
 
-        var text = $"Игра: {config.GameExe}\nВетка: {config.Remote}/{config.Branch}\n\n" + (copy
+        var text = $"Игра: {config.GameExe}\n\n" + (copy
             ? $"Личный репозиторий будет скопирован в {config.Repository}. "
             : "Личный репозиторий уже есть, он останется как есть. ") +
-            "Папка скрипта не изменится, им можно будет пользоваться и дальше.";
+            "Папка скрипта не изменится, им можно будет пользоваться и дальше, пока сейвы лежат в ветке main.";
         if (AppDialog.Ask(Window, "Перенести из Snowrunner-Starter?", text, null, "Перенести", "Отмена") != 0) return;
         try
         {

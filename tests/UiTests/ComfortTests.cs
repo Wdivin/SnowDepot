@@ -134,13 +134,14 @@ public sealed partial class WindowTests
         await screen.Until(() => screen.Shows("Всё готово"), "готово");
         await UiThread.Shot(screen.Window, "wizard-done");
 
-        Assert.Equal("5", Sandbox.Git(server, "show", "main:remote/save.cfg"));
+        var branch = Sandbox.Git(server, "for-each-ref", "--format=%(refname:strip=2)", "refs/heads/profile/");
+        Assert.Equal("5", Sandbox.Git(server, "show", branch + ":remote/save.cfg"));
         Assert.Null(Settings.Load(box.Paths.SettingsFile).Folders.SharedSaves);
-        Assert.Contains("[Дом]", Sandbox.Git(server, "log", "-1", "--format=%s", "main"));
+        Assert.Contains("[Дом]", Sandbox.Git(server, "log", "-1", "--format=%s", branch));
         await screen.Click("На главную");
         await screen.Click("Играть");
         await screen.Until(() => screen.Tray.Messages.Any(x => x.Contains("отправлены")), "игра");
-        Assert.Equal("6", Sandbox.Git(server, "show", "main:remote/save.cfg"));
+        Assert.Equal("6", Sandbox.Git(server, "show", branch + ":remote/save.cfg"));
     });
 
     [Fact]

@@ -62,10 +62,12 @@ public sealed class Launcher(AppPaths paths, ILauncherUi ui)
             FinishSession();
             return LauncherResult.Success;
         }
-        var played = recovered.For(config!);
-        ImportPlayed(OpenRepository(played), recovered.Repair);
         // Сессия скрипта относится к первому профилю, а выбран мог быть другой.
-        if (played.Repository == config!.Repository && played.Branch != config.Branch) OpenRepository(config);
+        var selected = new SaveRepository(SaveRepository.Locate(config!, log), log, ui).Config;
+        var played = OpenRepository(recovered.For(config!));
+        var switched = played.Config.Branch != selected.Branch;
+        ImportPlayed(played, recovered.Repair);
+        if (switched && played.Root == selected.Repository) OpenRepository(selected);
         return LauncherResult.Success;
     });
 
@@ -101,7 +103,7 @@ public sealed class Launcher(AppPaths paths, ILauncherUi ui)
         if (config.Copies && state is ServerState.NewerOnServer or ServerState.Diverged)
         {
             ui.Progress(LauncherStep.Copy);
-            new SaveCopies(config.ProfileBackups, log).Make(repository.Saves, CopyReason.Sync);
+            new SaveCopies(repository.Copies, log).Make(repository.Saves, CopyReason.Sync);
         }
         var before = repository.CurrentTree;
         // Если разное есть и здесь, и на сервере, решает игрок.
@@ -111,7 +113,7 @@ public sealed class Launcher(AppPaths paths, ILauncherUi ui)
             : repository.CurrentTree != before ? SyncOutcome.Loaded
             : result is SyncResult.LocalAhead or SyncResult.OfflineChosen ? SyncOutcome.Sent
             : SyncOutcome.Same;
-        if (state == ServerState.Removed && result == SyncResult.LocalAhead) RestoreName(config);
+        if (state == ServerState.Removed && result == SyncResult.LocalAhead) RestoreName(repository.Config);
         return LauncherResult.Success;
     });
 
@@ -165,13 +167,15 @@ public sealed class Launcher(AppPaths paths, ILauncherUi ui)
             if (config is null) throw error!;
             if (reason == CopyReason.Edit) RequireGameStopped(config);
             var repository = OpenWithoutGame(config);
-            var copies = new SaveCopies(config.ProfileBackups, log);
+            // Сейвы это не меняет, а папка копий может смениться вместе с веткой.
+            var root = repository.FindBase();
+            var copies = new SaveCopies(repository.Copies, log);
             ui.Progress(LauncherStep.Copy);
             // Возврат ведёт к уже игравшему сейву, а правка — к новому, поэтому без копии она не делается.
             if (!copies.Make(repository.Saves, reason) && reason == CopyReason.Edit)
                 throw new LauncherException("Не удалось сделать копию сейвов, поэтому ничего не изменено. Причина в журнале.");
 
-            Unsent = !change(config, repository, copies, repository.FindBase());
+            Unsent = !change(config, repository, copies, root);
             if (config.Copies) copies.Trim(config.CopyCount, config.CopyDays);
             return LauncherResult.Success;
         });
@@ -189,7 +193,32 @@ public sealed class Launcher(AppPaths paths, ILauncherUi ui)
     {
         if (config is null) throw error!;
         OpenWithoutGame(config);
-        Select(config.ForProfile(id));
+        Select(SaveRepository.Locate(config.ForProfile(id), log));
+        return LauncherResult.Success;
+    });
+
+    /// <summary>
+    /// Переносит первый профиль из ветки main в свою. Сейвы не меняются, в main остаётся описание репозитория.
+    /// Другие компьютеры переключатся сами, но прежние версии программы и скрипт с ним работать уже не смогут.
+    /// </summary>
+    public LauncherResult Separate() => Guarded("Перенос профиля из main", exclusive: true, (config, error) =>
+    {
+        if (config is null) throw error!;
+        var repository = OpenWithoutGame(config);
+        if (!repository.HasMain()) return LauncherResult.Success;
+        ui.Progress(LauncherStep.Separate);
+        var first = new SaveRepository(config.ForProfile(LauncherConfig.MainProfile), log, ui);
+        try { repository.Adopt(new ProfileStore(paths, config, log).Separate(first)); }
+        // Другой компьютер успел раньше.
+        catch (MainMovedException) { repository.FollowFirst(); }
+        return LauncherResult.Success;
+    });
+
+    /// <summary>Переключает этот компьютер, если первый профиль перенесли на другом. Сервер и сейвы не меняются.</summary>
+    public LauncherResult FollowSeparation() => Guarded("Переключение на новую ветку", exclusive: true, (config, error) =>
+    {
+        if (config is null) throw error!;
+        OpenWithoutGame(config);
         return LauncherResult.Success;
     });
 
@@ -213,7 +242,7 @@ public sealed class Launcher(AppPaths paths, ILauncherUi ui)
         name = ProfileNames.Check(name);
         var repository = OpenWithoutGame(config);
         ui.Progress(LauncherStep.Create);
-        var copies = new SaveCopies(config.ProfileBackups, log);
+        var copies = new SaveCopies(repository.Copies, log);
         var commit = source switch
         {
             ProfileSource.NewGame x => FromFolder(saves => StartNewGame(repository.Saves, saves, x.KeepSettings)),
@@ -251,7 +280,7 @@ public sealed class Launcher(AppPaths paths, ILauncherUi ui)
         if (config is null) throw error!;
         name = ProfileNames.Check(name);
         OpenWithoutGame(config);
-        new ProfileStore(paths, config, log).Rename(id, name);
+        new ProfileStore(paths, config, log).Rename(SaveRepository.Locate(config.ForProfile(id), log).ProfileId, name);
         log.Ok("Профиль переименован.");
         return LauncherResult.Success;
     });
@@ -260,10 +289,11 @@ public sealed class Launcher(AppPaths paths, ILauncherUi ui)
     public LauncherResult DeleteProfile(string id) => Guarded("Удаление профиля", exclusive: true, (config, error) =>
     {
         if (config is null) throw error!;
-        if (id == LauncherConfig.MainProfile) throw new LauncherException("Первый профиль удалить нельзя.");
-        if (id == config.ProfileId) throw new LauncherException("Этот профиль сейчас выбран. Сначала выбери другой.");
-        OpenWithoutGame(config);
-        var target = config.ForProfile(id);
+        var selected = OpenWithoutGame(config).Config;
+        var target = SaveRepository.Locate(config.ForProfile(id), log);
+        id = target.ProfileId;
+        if (id == LauncherConfig.MainProfile) throw new LauncherException("Профиль из ветки main удалить нельзя. Сначала перенеси его в отдельную ветку: кнопка в настройках, на вкладке «Сервер».");
+        if (id == selected.ProfileId) throw new LauncherException("Этот профиль сейчас выбран. Сначала выбери другой.");
         var repository = new SaveRepository(target, log, ui);
         var store = new ProfileStore(paths, config, log);
         var server = store.ReadServer().Profiles.GetValueOrDefault(id);
@@ -395,8 +425,11 @@ public sealed class Launcher(AppPaths paths, ILauncherUi ui)
 
     SaveRepository OpenRepository(LauncherConfig config)
     {
+        config = SaveRepository.Locate(config, log);
         var repository = new SaveRepository(config, log, ui);
         repository.SelectProfile();
+        // Первый профиль могли перенести из main на другом компьютере.
+        if (repository.HasMain()) repository.FollowIfMoved(ProfileNames.Known(paths, repository.ServerAddress()).First);
         repository.Validate(checkServer: false);
         repository.ValidateIdentity();
         repository.ApplyGitConfig();
@@ -511,7 +544,7 @@ public sealed class Launcher(AppPaths paths, ILauncherUi ui)
         {
             // До сверки: она может заменить сейвы этого компьютера вариантом с сервера.
             ui.Progress(LauncherStep.Copy);
-            var copies = new SaveCopies(config.ProfileBackups, log);
+            var copies = new SaveCopies(repository.Copies, log);
             copies.Make(repository.Saves, CopyReason.Game);
             copies.Trim(config.CopyCount, config.CopyDays);
         }
@@ -536,7 +569,7 @@ public sealed class Launcher(AppPaths paths, ILauncherUi ui)
             Offline = offline,
             Started = DateTimeOffset.Now.ToString("o"),
         };
-        files.SaveRecord(session, repository.Root, config.Branch);
+        files.SaveRecord(session, repository.Root, repository.Config.Branch);
         files.Write(session, SessionStage.Prepared);
 
         files.Write(session, SessionStage.OriginalMoveStarted);

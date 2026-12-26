@@ -197,7 +197,7 @@ public sealed partial class WindowTests
                 await UiThread.Shot(screen.Window, "home-no-git");
                 await screen.Click("Скачать Git");
                 await screen.Until(() => screen.Dialogs.Any(x => x.Title == "Git не скачан") && !screen.Host.Busy, "ошибка загрузки");
-                Assert.True(screen.FindButton("Скачать Git") is not null);
+                await screen.Until(() => screen.FindButton("Скачать Git") is not null, "предложение после неудачи");
             }
             File.Delete(box.Paths.SettingsFile);
             Directory.Move(box.Repo, Path.Combine(box.Root, "unused"));

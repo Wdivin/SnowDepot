@@ -235,6 +235,7 @@ public sealed partial class WindowTests
     {
         using var box = new Sandbox();
         box.Settings.Git.ComputerName = "ДОМ";
+        (box.Settings.History.MaxSnapshots, box.Settings.History.MinSnapshots) = (30, 5);
         box.SaveSettings();
         (string Level, int Rank, long Money, string Computer, string Date)[] games =
         [
@@ -269,6 +270,7 @@ public sealed partial class WindowTests
 
         using var screen = new Screen(box);
         await screen.Until(() => screen.Shows("На сервере те же сейвы"), "состояние сервера");
+        await screen.Until(() => screen.Shows("Последние игры") && screen.Shows("$, ранг 23"), "последние игры");
         CheckNames(screen);
         await UiThread.Shot(screen.Window, "readme-home");
         await OpenProfiles(screen);

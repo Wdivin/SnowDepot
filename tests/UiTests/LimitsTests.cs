@@ -83,6 +83,31 @@ public sealed partial class WindowTests
         Assert.Equal(6, Limits(box)["Маша"]!.Min);
     });
 
+    /// <summary>Карточка на главной прячется на время работы и должна вернуться, где бы работа ни началась.</summary>
+    [Fact]
+    public Task Home_is_complete_after_leaving_during_work() => UiThread.Run(async () =>
+    {
+        using var box = new Sandbox();
+        using var screen = new Screen(box);
+        await screen.OpenSettings("Сервис");
+        await screen.Click("Проверить настройки");
+        screen.Answer("Понятно");
+        Assert.True(screen.Host.Busy);
+        screen.Host.Go("home");
+        await screen.Until(() => screen.Dialogs.Count == 1, "проверка");
+        await screen.Until(() => screen.Shows("Сохранено ") && screen.Shows("На сервере те же сейвы"), "карточка");
+
+        // Уйти, пока настройки записываются на сервер, можно без повторного вопроса.
+        await screen.OpenSettings("История");
+        await screen.Click("Сделать общими");
+        await screen.Click("Сохранить");
+        Assert.True(screen.Host.Busy);
+        screen.Host.Go("home");
+        await screen.Until(() => screen.Window.CurrentPage is HomePage, "переход");
+        await screen.Until(() => screen.Shows("Сохранено ") && screen.Shows("На сервере те же сейвы"), "карточка после сохранения");
+        Assert.NotNull(Limits(box)["Основной"]);
+    });
+
     [Fact]
     public Task Single_profile_can_share_its_numbers_unchanged() => UiThread.Run(async () =>
     {

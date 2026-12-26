@@ -4,16 +4,17 @@
         Title="SnowDepot" Width="960" Height="700" MinWidth="760" MinHeight="520"
         Icon="/SnowDepot;component/SnowDepot.ico"
         WindowStartupLocation="CenterScreen"
-        Background="{DynamicResource SolidBackgroundFillColorBaseBrush}">
+        Background="{DynamicResource SolidBackgroundFillColorQuarternaryBrush}">
   <Grid>
     <Grid.ColumnDefinitions>
       <ColumnDefinition Width="200" />
       <ColumnDefinition />
     </Grid.ColumnDefinitions>
-    <DockPanel Margin="12,20,4,16">
+    <Border BorderThickness="0,0,1,0" BorderBrush="{DynamicResource DividerStrokeColorDefaultBrush}" />
+    <DockPanel Margin="12,16,12,16">
       <TextBlock x:Name="VersionText" DockPanel.Dock="Bottom" Style="{DynamicResource Secondary}" Margin="12,0" />
-      <TextBlock DockPanel.Dock="Top" Text="SnowDepot" Style="{DynamicResource Text}" FontSize="18" FontWeight="SemiBold" Margin="12,0,0,16" />
-      <ListBox x:Name="Menu" BorderThickness="0" Background="Transparent" AutomationProperties.Name="Разделы"
+      <ListBox x:Name="Menu" BorderThickness="0" Background="Transparent" Padding="0" AutomationProperties.Name="Разделы"
+               ItemContainerStyle="{DynamicResource MenuRow}"
                SelectionChanged="OnMenuChanged">
         <ListBoxItem Tag="home" Content="Главная" />
         <ListBoxItem Tag="profiles" Content="Профили" />

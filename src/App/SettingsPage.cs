@@ -334,7 +334,11 @@ sealed class SettingsPage : UserControl
 
     static bool IsInvalid(Exception ex) => AppHost.IsExpected(ex) || ex is FormatException;
 
-    internal async Task<bool> Save()
+    Task<bool>? saving;
+
+    internal Task<bool> Save() => saving = SaveNow();
+
+    async Task<bool> SaveNow()
     {
         error.Text = "";
         try
@@ -485,24 +489,30 @@ sealed class SettingsPage : UserControl
     /// <param name="saved">Выполняется, если сохранение потребовало времени и потом удалось.</param>
     public bool Leave(Action? saved = null)
     {
+        // «Сохранить» уже нажали, спрашивать о том же нечего.
+        if (saving is { IsCompleted: false }) return Wait(saving);
         if (!Dirty) return true;
         switch (AppDialog.Ask(host.Window, "Сохранить изменения?", "Настройки изменены, но не сохранены.", null, "Сохранить", "Не сохранять", "Отмена"))
         {
             case 0:
                 // Запись на сервер и перенос репозитория требуют времени, поэтому завершаются на самой странице.
-                var saving = Save();
-                if (saving.IsCompletedSuccessfully) return saving.Result;
-                AppHost.Start(Continue());
-                return false;
-
-                async Task Continue()
-                {
-                    if (await saving) saved?.Invoke();
-                }
+                return Wait(Save());
             case 1:
                 Load(host.LoadSettings());
                 return true;
             default: return false;
+        }
+
+        bool Wait(Task<bool> task)
+        {
+            if (task.IsCompletedSuccessfully) return task.Result;
+            AppHost.Start(Continue());
+            return false;
+
+            async Task Continue()
+            {
+                if (await task) saved?.Invoke();
+            }
         }
     }
 

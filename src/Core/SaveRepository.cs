@@ -25,6 +25,9 @@ sealed partial class SaveRepository
     /// <summary>Пометка первого снимка профиля.</summary>
     const string NewSuffix = "[new]";
 
+    /// <summary>Пометка снимка, выбранного при расхождении с сервером.</summary>
+    const string ChosenSuffix = "[offline]";
+
     /// <summary>Меняется один раз: когда первый профиль переходит из main в свою ветку.</summary>
     LauncherConfig config;
     readonly LogWriter log;
@@ -293,7 +296,7 @@ sealed partial class SaveRepository
 
         log.Info("Выбраны офлайн-сейвы.");
         Backup(server, "server");
-        var commit = git.Run("commit-tree", $"{local}^{{tree}}", "-p", server, "-m", CommitMessage("[offline]"));
+        var commit = git.Run("commit-tree", $"{local}^{{tree}}", "-p", server, "-m", CommitMessage(ChosenSuffix));
         git.RunNetwork("push", "--progress", config.Remote, $"{commit}:{RemoteBranch}");
         git.Run("reset", "--hard", commit);
         return SyncResult.OfflineChosen;
@@ -328,6 +331,10 @@ sealed partial class SaveRepository
         return ReadSummary(git, commit);
     }
 
+    /// <summary>То же по отдельным ячейкам сохранения.</summary>
+    public IReadOnlyDictionary<string, SaveSummary?> ReadSlots(string commit) =>
+        SaveSlots(git, commit).ToDictionary(x => x.File, x => SaveSummary.TryParse(git.TryRun("cat-file", "blob", x.Blob)));
+
     public static SaveSummary? ReadSummary(GitClient git, string commit)
     {
         SaveSummary? summary = null;
@@ -344,15 +351,23 @@ sealed partial class SaveRepository
         select (parts[1], parts[0].Split(' ')[2]);
 
     /// <summary>Компьютер из подписи снимка. Чужая подпись показывается целиком.</summary>
-    public static string Origin(string message)
+    public static string Computer(string message) => CommitLabels().Match(message) is { Success: true } label ? label.Groups[1].Value : message;
+
+    public static SnapshotKind KindOf(string message) =>
+        message.EndsWith(RestoreSuffix, StringComparison.Ordinal) ? SnapshotKind.Restore
+        : message.EndsWith(NewSuffix, StringComparison.Ordinal) ? SnapshotKind.Start
+        : message.EndsWith(EditSuffix, StringComparison.Ordinal) ? SnapshotKind.Edit
+        : message.EndsWith(ChosenSuffix, StringComparison.Ordinal) ? SnapshotKind.Chosen
+        : SnapshotKind.Game;
+
+    /// <summary>Компьютер и пометка снимка, если она есть.</summary>
+    public static string Origin(string message) => Computer(message) + KindOf(message) switch
     {
-        var computer = CommitLabels().Match(message);
-        var origin = computer.Success ? computer.Groups[1].Value : message;
-        return message.EndsWith(RestoreSuffix, StringComparison.Ordinal) ? origin + ", возврат к прежним сейвам"
-            : message.EndsWith(NewSuffix, StringComparison.Ordinal) ? origin + ", начало профиля"
-            : message.EndsWith(EditSuffix, StringComparison.Ordinal) ? origin + ", деньги и опыт изменены вручную"
-            : origin;
-    }
+        SnapshotKind.Restore => ", возврат к прежним сейвам",
+        SnapshotKind.Start => ", начало профиля",
+        SnapshotKind.Edit => ", деньги и опыт изменены вручную",
+        _ => "",
+    };
 
     public static string VariantRef(string remote, string name) => $"refs/remotes/{remote}/{name}";
 

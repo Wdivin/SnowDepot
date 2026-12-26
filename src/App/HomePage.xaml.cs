@@ -1,4 +1,5 @@
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 
 namespace SnowDepot.App;
@@ -9,6 +10,7 @@ public sealed partial class HomePage : UserControl
     readonly AppHost host;
     readonly ServerBar server;
     int request;
+    string? shownProfile;
 
     internal HomePage(AppHost host)
     {
@@ -30,7 +32,9 @@ public sealed partial class HomePage : UserControl
         if (id != request || host.Busy) return null;
         Show(overview);
         if (overview.State != OverviewState.Ready) return null;
+        var recent = ShowRecent(overview.Config!, overview.OnlyHere, id);
         var state = await server.Check(overview.Config!);
+        await recent;
         // Вместе с ответом сервера могли измениться имена.
         if (id == request && !host.Busy)
         {
@@ -40,12 +44,104 @@ public sealed partial class HomePage : UserControl
         return state;
     }
 
+    /// <summary>Читается отдельно: сейвы нескольких игр разбираются дольше, чем показывается карточка.</summary>
+    async Task ShowRecent(LauncherConfig config, bool onlyHere, int id)
+    {
+        // Игры другого профиля под новым именем не нужны даже на мгновение.
+        if (shownProfile != config.ProfileId) HideRecent();
+        RecentGames recent;
+        try { recent = await Task.Run(() => RecentGames.Read(config, host.Paths)); }
+        catch (Exception ex) when (AppHost.IsExpected(ex) || ex is System.IO.IOException)
+        {
+            if (id == request) HideRecent();
+            return;
+        }
+        if (id != request) return;
+        shownProfile = recent.ProfileId;
+
+        // Без сервера о последней копии уже сказано в карточке.
+        var copy = onlyHere ? "" : recent.LastCopy is { } last ? $" Последняя копия {WindowUi.When(last)}." : config.Copies ? " Копий пока нет." : "";
+        Facts.Text = $"Снимков: {recent.Snapshots}{(recent.Limits.Compact ? $", сжатие при {recent.Limits.Max}" : "")}.{copy}";
+        Facts.Visibility = Visibility.Visible;
+
+        RecentRows.Children.Clear();
+        foreach (var game in recent.Items) RecentRows.Children.Add(Row(game, first: RecentRows.Children.Count == 0));
+        RecentCard.Visibility = Visible(recent.Items.Any(x => x is { Kind: SnapshotKind.Game, Fresh: false }));
+    }
+
+    void HideRecent()
+    {
+        shownProfile = null;
+        Facts.Visibility = RecentCard.Visibility = Visibility.Collapsed;
+    }
+
+    static Border Row(RecentGame game, bool first)
+    {
+        var when = AppDialog.Styled("Secondary", $"{Capital(WindowUi.When(game.Date))}, {game.Computer}");
+        var place = AppDialog.Styled("Text", game.Summary?.Place ?? (game.Fresh ? "Новая игра" : "Сохранение игры"));
+        var (text, color) = Result(game);
+        var result = AppDialog.Styled(color is null ? "Secondary" : "Text", text);
+        if (color is not null) result.SetResourceReference(TextBlock.ForegroundProperty, color);
+        var grid = new Grid
+        {
+            ColumnDefinitions =
+            {
+                new ColumnDefinition { Width = new GridLength(1.1, GridUnitType.Star) },
+                new ColumnDefinition { Width = new GridLength(1.4, GridUnitType.Star) },
+                new ColumnDefinition { Width = GridLength.Auto, SharedSizeGroup = "Result" },
+            },
+        };
+        foreach (var (cell, column) in new[] { (when, 0), (place, 1), (result, 2) })
+        {
+            cell.VerticalAlignment = VerticalAlignment.Center;
+            if (column < 2) cell.Margin = new Thickness(0, 0, 12, 0);
+            Grid.SetColumn(cell, column);
+            grid.Children.Add(cell);
+        }
+        var row = new Border { Child = grid, Padding = new Thickness(0, 7, 0, 7), BorderThickness = new Thickness(0, first ? 0 : 1, 0, 0) };
+        row.SetResourceReference(Border.BorderBrushProperty, "DividerStrokeColorDefaultBrush");
+        return row;
+    }
+
+    /// <summary>Чем закончилась игра. Правка и возврат названы словами, чтобы не выглядеть заработком.</summary>
+    internal static (string Text, string? Color) Result(RecentGame game)
+    {
+        switch (game.Kind)
+        {
+            case SnapshotKind.Start: return ("начало профиля", null);
+            case SnapshotKind.Edit: return ("изменено вручную", null);
+            case SnapshotKind.Restore: return ("возврат к снимку", null);
+            case SnapshotKind.Chosen: return ("выбран этот вариант", null);
+        }
+        if (game.Summary is not { } now || game.Before is not { } before) return ("", null);
+        var money = now.Money - before.Money;
+        var rank = now.Rank != before.Rank ? $"ранг {now.Rank}" : "";
+        if (money != 0)
+            return ($"{(money > 0 ? "+" : "−")}{Math.Abs(money):N0} $" + (rank.Length > 0 ? ", " + rank : ""),
+                money > 0 ? "SystemFillColorSuccessBrush" : "SystemFillColorCriticalBrush");
+        if (rank.Length > 0) return (rank, null);
+        return now.Experience > before.Experience ? ($"+{now.Experience - before.Experience:N0} опыта", null) : ("без изменений", null);
+    }
+
+    static string Capital(string text) => char.ToUpper(text[0]) + text[1..];
+
+    void OnHistory(object sender, RoutedEventArgs e) => host.Go("history");
+
+    /// <param name="text">Надпись на кнопке.</param>
+    /// <param name="more">Строка под ней: где продолжится игра.</param>
+    void ShowPlay(string text, string? more)
+    {
+        PlayButton.Content = text;
+        PlayButton.Tag = more;
+        AutomationProperties.SetHelpText(PlayButton, more ?? "");
+    }
+
     void ShowProfile(string name, int count)
     {
         ProfileName.Text = name;
         ProfileAvatar.Child = FormParts.Avatar(name, accent: true);
         ProfileButton.Content = count > 1 ? "Сменить…" : "Профили…";
-        PlayButton.Content = count > 1 ? "Играть: " + name : "Играть";
+        ShowPlay(count > 1 ? "Играть: " + name : "Играть", SavePlace.Text);
     }
 
     void OnProfiles(object sender, RoutedEventArgs e) => host.Go("profiles");
@@ -59,11 +155,15 @@ public sealed partial class HomePage : UserControl
             SavePlace.Text = local.Summary?.Place ?? (local.Fresh ? "Новая игра" : "Сохранение игры");
             SaveProgress.Text = local.Summary is null ? "" : WindowUi.Progress(local.Summary);
             SaveProgress.Visibility = Visible(local.Summary is not null);
-            SaveOrigin.Text = $"Сохранено {local.Date}, {local.Origin}";
+            SaveOrigin.Text = $"Сохранено {WindowUi.When(local.Date)}, {local.Origin}";
         }
         PlayButton.Visibility = Visible(ready || overview.State == OverviewState.Interrupted);
         if (ready) ShowProfile(overview.Profile, overview.Profiles);
-        else PlayButton.Content = "Восстановить и играть";
+        else
+        {
+            ShowPlay("Восстановить и играть", null);
+            HideRecent();
+        }
 
         switch (overview.State)
         {
@@ -177,6 +277,8 @@ public sealed partial class HomePage : UserControl
             SaveCard.Visibility = NoticeCard.Visibility = Visibility.Collapsed;
             server.Cancel();
         }
+        // Работа могла начаться на другой странице, и тогда спрятанное вернуть больше некому.
+        else if (IsLoaded) AppHost.Start(Refresh());
         PlayButton.IsEnabled = !host.Busy;
         foreach (Button button in NoticeButtons.Children) button.IsEnabled = !host.Busy;
     }

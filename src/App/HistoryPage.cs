@@ -91,7 +91,7 @@ sealed class HistoryPage : UserControl
 
     void AddSection(HistoryKind kind, string title, string hint)
     {
-        var list = new ListBox { BorderThickness = new Thickness(0), HorizontalContentAlignment = HorizontalAlignment.Stretch };
+        var list = FormParts.List();
         AutomationProperties.SetName(list, title);
         ScrollViewer.SetHorizontalScrollBarVisibility(list, ScrollBarVisibility.Disabled);
         list.SelectionChanged += (_, _) => ShowState();

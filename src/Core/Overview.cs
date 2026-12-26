@@ -16,6 +16,12 @@ public enum OverviewState
 /// <summary>Состояние для главного экрана.</summary>
 public sealed record Overview(OverviewState State, string? Message, SnapshotInfo? Local, LauncherConfig? Config)
 {
+    /// <summary>Выбранный профиль, а после сбоя — тот, в котором играли.</summary>
+    public string Profile { get; init; } = ProfileNames.MainName;
+
+    /// <summary>Сколько профилей известно на этом компьютере.</summary>
+    public int Profiles { get; init; } = 1;
+
     /// <summary>Читает состояние без сети и ничего не меняет.</summary>
     public static Overview Read(AppPaths paths)
     {
@@ -35,7 +41,13 @@ public sealed record Overview(OverviewState State, string? Message, SnapshotInfo
                     return new(OverviewState.Busy, $"Игру начал пользователь {session.User}. Дождись, пока он закончит.", null, config);
                 if (SessionFiles.IsGameRunning(session, config?.GameProcessName ?? "SnowRunner"))
                     return new(OverviewState.Busy, "SnowRunner уже запущен.", null, config);
-                return new(OverviewState.Interrupted, null, null, config);
+                var known = ProfileNames.Known(paths);
+                return new(OverviewState.Interrupted, null, null, config)
+                {
+                    Profile = known.Of(record?.Branch is { } branch && LauncherConfig.IsProfileBranch(branch)
+                        ? branch[LauncherConfig.ProfilePrefix.Length..] : LauncherConfig.MainProfile),
+                    Profiles = known.Count,
+                };
             }
 
             if (!configured) return new(OverviewState.NotConfigured, null, null, null);
@@ -45,7 +57,9 @@ public sealed record Overview(OverviewState State, string? Message, SnapshotInfo
             if (!File.Exists(config.GameExe)) return new(OverviewState.Problem, $"Файл игры не найден: {config.GameExe}", null, config);
             if (!Directory.Exists(Path.Combine(config.Repository, ".git")))
                 return new(OverviewState.Problem, $"Нет личного репозитория: {config.Repository}", null, config);
-            return new(OverviewState.Ready, null, new SaveRepository(config, log, new SilentUi()).Describe("HEAD"), config);
+            var repository = new SaveRepository(config, log, new SilentUi());
+            var names = ProfileNames.Known(paths, repository.ServerAddress());
+            return new(OverviewState.Ready, null, repository.Describe("HEAD"), config) { Profile = names.Of(config.ProfileId), Profiles = names.Count };
         }
         catch (Exception ex) when (ex is LauncherException or GitException or IOException or UnauthorizedAccessException)
         {

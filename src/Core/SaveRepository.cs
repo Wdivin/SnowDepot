@@ -8,17 +8,22 @@ enum SyncResult { Equal, LocalAhead, RemoteAhead, Diverged, RemoteChosen, Offlin
 /// <summary>Личный репозиторий сохранений: проверка, синхронизация, запись снимков и сжатие истории.</summary>
 sealed partial class SaveRepository
 {
-    /// <summary>Отмечает локальные коммиты, сделанные без связи и ещё не отправленные. Общая со скриптом.</summary>
-    const string OfflineRef = "refs/srunner/offline";
+    /// <summary>
+    /// Отмечает локальные коммиты, сделанные без связи и ещё не отправленные. У первого профиля общая со скриптом.
+    /// </summary>
+    string OfflineRef => "refs/srunner/offline" + (IsMain ? "" : "-" + config.ProfileId);
 
-    /// <summary>Ветки с вариантами, которые не выбрали при конфликте.</summary>
-    const string VariantPrefix = "backup/";
+    /// <summary>Ветки с вариантами, которые не выбрали при конфликте. У каждого профиля свои.</summary>
+    string VariantPrefix => IsMain ? "backup/" : $"profile-backup/{config.ProfileId}/";
 
     /// <summary>Пометка снимка, сделанного возвратом к прежним сейвам.</summary>
     const string RestoreSuffix = "[restore]";
 
     /// <summary>Пометка снимка, в котором деньги и опыт изменил сам игрок.</summary>
     const string EditSuffix = "[edit]";
+
+    /// <summary>Пометка первого снимка профиля.</summary>
+    const string NewSuffix = "[new]";
 
     readonly LauncherConfig config;
     readonly LogWriter log;
@@ -37,9 +42,12 @@ sealed partial class SaveRepository
 
     public string Root => config.Repository;
     public string Saves => Path.Combine(Root, "remote");
-    public string Copies => config.Backups;
+    public string Copies => config.ProfileBackups;
+    bool IsMain => config.Branch == config.MainBranch;
     string GitFolder => Path.Combine(Root, ".git");
     string RemoteRef => $"refs/remotes/{config.Remote}/{config.Branch}";
+
+    /// <summary>Одинаковое имя ветки здесь и на сервере.</summary>
     string RemoteBranch => $"refs/heads/{config.Branch}";
 
     /// <summary>
@@ -103,6 +111,11 @@ sealed partial class SaveRepository
 
     public void ValidateSnapshot()
     {
+        if (File.Exists(Path.Combine(Saves, NewGameFile)))
+        {
+            log.Ok("Профиль новый: игра начнётся с нуля.");
+            return;
+        }
         if (!FileTree.HasSaves(Saves))
             throw new LauncherException($"В '{Saves}' не найдено ни одного файла сохранений *.cfg.");
         log.Ok($"Снимок проверен: найдено файлов *.cfg — {FileTree.CountSaves(Saves)}.");
@@ -163,8 +176,15 @@ sealed partial class SaveRepository
     /// <summary>Загружает историю сервера. Текущие сейвы не меняются.</summary>
     (string Local, string Server) Fetch()
     {
-        git.RunNetwork("fetch", "--progress", "--no-auto-maintenance", "--prune", config.Remote,
-            $"+{RemoteBranch}:{RemoteRef}", $"+refs/heads/{VariantPrefix}*:{VariantRef(config.Remote, VariantPrefix)}*");
+        try
+        {
+            git.RunNetwork("fetch", "--progress", "--no-auto-maintenance", "--prune", config.Remote,
+                $"+{RemoteBranch}:{RemoteRef}", $"+refs/heads/{VariantPrefix}*:{VariantRef(config.Remote, VariantPrefix)}*");
+        }
+        catch (GitException ex) when (!ex.RemoteUnavailable && !IsMain && git.RunNetwork("ls-remote", "--heads", config.Remote, RemoteBranch).Length == 0)
+        {
+            throw new ProfileRemovedException(ex);
+        }
         RequireBranch();
         var local = git.Run("rev-parse", "HEAD");
         var server = git.Run("rev-parse", RemoteRef);
@@ -174,7 +194,15 @@ sealed partial class SaveRepository
 
     SyncResult SyncWithServer(bool beforeGame, string? expected)
     {
-        var (local, server) = Fetch();
+        string local, server;
+        try { (local, server) = Fetch(); }
+        catch (ProfileRemovedException) when (!beforeGame)
+        {
+            // Уже сыгранное или явно отправленное важнее удаления на другом компьютере: профиль возвращается на сервер.
+            log.Warn("Профиля на сервере нет, отправляю его заново.");
+            git.RunNetwork("push", "--progress", config.Remote, $"{RemoteBranch}:{RemoteBranch}");
+            return SyncResult.LocalAhead;
+        }
         if (expected is not null && server != expected)
             throw new LauncherException("На сервере успели появиться другие сейвы. Ничего не изменено, посмотри на них и повтори.");
         if (local == server)
@@ -269,7 +297,7 @@ sealed partial class SaveRepository
     public SnapshotInfo Describe(string commit)
     {
         return new SnapshotInfo(git.Run("rev-parse", commit), CommitDate(commit),
-            Origin(git.Run("log", "-1", "--format=%s", commit)), ReadSummary(commit));
+            Origin(git.Run("log", "-1", "--format=%s", commit)), ReadSummary(commit)) { Fresh = !SaveSlots(git, commit).Any() };
     }
 
     public SaveSummary? ReadSummary(string commit)
@@ -298,6 +326,7 @@ sealed partial class SaveRepository
         var computer = CommitLabels().Match(message);
         var origin = computer.Success ? computer.Groups[1].Value : message;
         return message.EndsWith(RestoreSuffix, StringComparison.Ordinal) ? origin + ", возврат к прежним сейвам"
+            : message.EndsWith(NewSuffix, StringComparison.Ordinal) ? origin + ", начало профиля"
             : message.EndsWith(EditSuffix, StringComparison.Ordinal) ? origin + ", деньги и опыт изменены вручную"
             : origin;
     }
@@ -318,7 +347,7 @@ sealed partial class SaveRepository
     }
 
     /// <summary>Снимки этого компьютера от новых к старым.</summary>
-    public IReadOnlyList<SnapshotRecord> Snapshots() => Records("HEAD");
+    public IReadOnlyList<SnapshotRecord> Snapshots() => Records(RemoteBranch);
 
     SnapshotRecord[] Records(params string[] range) =>
         SnapshotRecord.Parse(git.Run(["log", SnapshotRecord.DateFormat, SnapshotRecord.Format, .. range]));
@@ -326,7 +355,7 @@ sealed partial class SaveRepository
     /// <summary>Снимки, которых не было на сервере при последней сверке.</summary>
     public IReadOnlySet<string> UnsentSnapshots()
     {
-        var candidates = Records("HEAD", "--not", $"--remotes={config.Remote}");
+        var candidates = Records(RemoteBranch, "--not", $"--remotes={config.Remote}");
         if (candidates.Length == 0 || git.TryRun("rev-parse", "--verify", "--quiet", RemoteRef) is null) return candidates.Select(x => x.Commit).ToHashSet();
         // Сжатие истории заменяет коммиты, но не сами снимки: уже отправленное остаётся отправленным.
         var sent = Records(RemoteRef).Select(x => x.Key).ToHashSet();
@@ -429,16 +458,24 @@ sealed partial class SaveRepository
     /// Сравнивает личный репозиторий с сервером, ничего не загружая. Переписанная история выглядит
     /// как более новая, даже если сейвы в ней те же.
     /// </summary>
-    public (ServerState State, string? Head) CompareWithServer()
+    /// <param name="names">Последняя запись с именами профилей: приходит тем же ответом.</param>
+    public (ServerState State, string? Head) CompareWithServer(out string? names)
     {
-        string server;
-        try
-        {
-            server = git.RunNetwork("ls-remote", "--exit-code", "--heads", config.Remote, RemoteBranch).Split('\t')[0];
-        }
+        names = null;
+        ServerHeads heads;
+        try { heads = ServerHeads.Read(git, config, all: false); }
         catch (GitException) { return (ServerState.Unavailable, null); }
-        if (server == git.Run("rev-parse", "HEAD")) return (ServerState.Synchronized, server);
-        if (git.TryRun("merge-base", "--is-ancestor", server, "HEAD") is not null) return (ServerState.Unsent, server);
+        names = heads.Names;
+        return CompareWith(heads);
+    }
+
+    /// <summary>То же для уже полученного ответа сервера. Профиль может быть не выбран.</summary>
+    public (ServerState State, string? Head) CompareWith(ServerHeads heads)
+    {
+        if (!heads.Profiles.TryGetValue(config.ProfileId, out var server))
+            return (IsMain ? ServerState.Unavailable : ServerState.Removed, null);
+        if (server == git.Run("rev-parse", RemoteBranch)) return (ServerState.Synchronized, server);
+        if (git.TryRun("merge-base", "--is-ancestor", server, RemoteBranch) is not null) return (ServerState.Unsent, server);
         return (UnsentSnapshots().Count > 0 ? ServerState.Diverged : ServerState.NewerOnServer, server);
     }
 
@@ -447,6 +484,9 @@ sealed partial class SaveRepository
         UnsentSnapshots().Count > 0;
 
     public string ServerAddress() => git.Run("remote", "get-url", config.Remote);
+
+    /// <summary>Содержимое снимка.</summary>
+    public string TreeOf(string commit) => Tree(commit);
 
     string Tree(string commit) => git.Run("rev-parse", $"{commit}^{{tree}}");
 
@@ -469,7 +509,7 @@ sealed partial class SaveRepository
     public void UpdateOfflineMark()
     {
         if (UnsentSnapshots().Count > 0)
-            git.Run("update-ref", OfflineRef, "HEAD");
+            git.Run("update-ref", OfflineRef, RemoteBranch);
     }
 
     void ClearOfflineMark()
@@ -482,6 +522,7 @@ sealed partial class SaveRepository
     {
         ui.Progress(LauncherStep.Save);
         files.Mirror(source, Saves);
+        if (FileTree.HasSaves(Saves)) File.Delete(Path.Combine(Saves, NewGameFile));
         var changed = git.Run("status", "--porcelain").Length > 0;
         if (changed)
         {

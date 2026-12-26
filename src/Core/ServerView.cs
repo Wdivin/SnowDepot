@@ -9,6 +9,8 @@ public enum ServerState
     /// <summary>Новое есть и здесь, и на сервере.</summary>
     Diverged,
     Unavailable,
+    /// <summary>Профиль удалили на другом компьютере.</summary>
+    Removed,
 }
 
 /// <summary>Где лежит снимок. Unknown — сервер не ответил.</summary>
@@ -39,9 +41,16 @@ public sealed record ServerView(ServerState State, IReadOnlyList<HistoryItem> Ne
     {
         var log = new LogWriter(new SilentUi());
         var repository = new SaveRepository(config, log, new SilentUi());
-        var catalog = new ServerCatalog(paths, config, repository.ServerAddress(), log);
+        var address = repository.ServerAddress();
+        var catalog = new ServerCatalog(paths, config, address, log);
         var unsent = repository.UnsentSnapshots();
-        var (state, head) = repository.CompareWithServer();
+        var (state, head) = repository.CompareWithServer(out var names);
+        if (state != ServerState.Unavailable)
+        {
+            try { ProfileNames.Refresh(paths, config, address, names, log); }
+            catch (Exception ex) when (ex is GitException or LauncherException or IOException or UnauthorizedAccessException) { /* Имена останутся прежними. */ }
+        }
+        if (state == ServerState.Removed) return new(state, [], repository.Snapshots().Select(x => x.Commit).ToHashSet(), null, null);
         if (state is ServerState.Synchronized or ServerState.Unsent)
         {
             catalog.Forget();
@@ -108,15 +117,38 @@ sealed class ServerCatalog(AppPaths paths, LauncherConfig config, string address
     {
         lock (gate)
         {
-            if (Matches() && Head() == head) return Read();
-            try { Fetch(); }
-            // Служебная папка могла остаться недописанной после сбоя.
-            catch (GitException) when (Directory.Exists(paths.ServerCatalog))
-            {
-                FileTree.Delete(paths.ServerCatalog);
-                Fetch();
-            }
+            Fetch(new Dictionary<string, string> { [config.Branch] = head });
             return Read();
+        }
+    }
+
+    /// <summary>Последние снимки нескольких веток. Загружаются одним запросом, их подробности — вторым.</summary>
+    public IReadOnlyDictionary<string, SnapshotRecord> Latest(IReadOnlyDictionary<string, string> heads)
+    {
+        lock (gate)
+        {
+            Fetch(heads);
+            Prepare(heads.Values);
+            return heads.Keys.ToDictionary(x => x, x => SnapshotRecord.Parse(Git.Run("log", "-1", SnapshotRecord.DateFormat, SnapshotRecord.Format, "refs/heads/" + x))[0]);
+        }
+    }
+
+    public SnapshotInfo Describe(SnapshotRecord record)
+    {
+        lock (gate)
+            return new(record.Commit, record.Date, SaveRepository.Origin(record.Message), SaveRepository.ReadSummary(Git, record.Commit))
+            {
+                Fresh = !SaveRepository.SaveSlots(Git, record.Commit).Any(),
+            };
+    }
+
+    /// <summary>Последняя версия небольшого файла из служебной ветки.</summary>
+    public string ReadFile(string branch, string file)
+    {
+        lock (gate)
+        {
+            Retry(() => FetchNow("--no-filter", branch));
+            return Git.Run("cat-file", "blob", $"refs/heads/{branch}:{file}");
         }
     }
 
@@ -173,7 +205,26 @@ sealed class ServerCatalog(AppPaths paths, LauncherConfig config, string address
 
     SnapshotRecord[] Read() => SnapshotRecord.Parse(Git.Run("log", SnapshotRecord.DateFormat, SnapshotRecord.Format, Ref));
 
-    void Fetch()
+    /// <summary>Загружает ветки, которые изменились.</summary>
+    void Fetch(IReadOnlyDictionary<string, string> heads)
+    {
+        var known = Matches();
+        var changed = heads.Where(x => !known || Git.TryRun("rev-parse", "--verify", "--quiet", "refs/heads/" + x.Key) != x.Value).Select(x => x.Key).ToArray();
+        if (changed.Length > 0) Retry(() => FetchNow("--filter=blob:none", changed));
+    }
+
+    void Retry(Action fetch)
+    {
+        try { fetch(); }
+        // Служебная папка могла остаться недописанной после сбоя.
+        catch (GitException) when (Directory.Exists(paths.ServerCatalog))
+        {
+            FileTree.Delete(paths.ServerCatalog);
+            fetch();
+        }
+    }
+
+    void FetchNow(string filter, params string[] branches)
     {
         if (!Matches())
         {
@@ -186,6 +237,6 @@ sealed class ServerCatalog(AppPaths paths, LauncherConfig config, string address
             git.Run("config", "remote.origin.partialclonefilter", "blob:none");
             File.WriteAllText(AddressFile, address);
         }
-        Git.RunNetworkDirect("fetch", "--quiet", "--no-tags", "--filter=blob:none", "origin", $"+{Ref}:{Ref}");
+        Git.RunNetworkDirect(["fetch", "--quiet", "--no-tags", filter, "origin", .. branches.Select(x => $"+refs/heads/{x}:refs/heads/{x}")]);
     }
 }

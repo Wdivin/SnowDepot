@@ -15,7 +15,14 @@
 
       <Border x:Name="SaveCard" Style="{DynamicResource Card}" Visibility="Collapsed">
         <StackPanel>
-          <TextBlock Text="Твои сейвы" Style="{DynamicResource CardTitle}" />
+          <DockPanel Margin="0,0,0,16">
+            <Border x:Name="ProfileAvatar" DockPanel.Dock="Left" Margin="0,0,12,0" />
+            <Button x:Name="ProfileButton" DockPanel.Dock="Right" Click="OnProfiles" VerticalAlignment="Center" />
+            <StackPanel VerticalAlignment="Center">
+              <TextBlock x:Name="ProfileName" Style="{DynamicResource Text}" FontWeight="SemiBold" />
+              <TextBlock Text="Профиль" Style="{DynamicResource Secondary}" />
+            </StackPanel>
+          </DockPanel>
           <TextBlock x:Name="SavePlace" Style="{DynamicResource Text}" FontSize="20" />
           <TextBlock x:Name="SaveProgress" Style="{DynamicResource Text}" Margin="0,2,0,0" />
           <TextBlock x:Name="SaveOrigin" Style="{DynamicResource Secondary}" Margin="0,8,0,0" />

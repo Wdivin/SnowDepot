@@ -118,6 +118,9 @@ public sealed class AppSettings
     public bool CloseToTray { get; set; }
     public bool Notifications { get; set; } = true;
 
+    /// <summary>При запуске открывать список профилей, если их несколько.</summary>
+    public bool AskProfile { get; set; }
+
     /// <summary>Предлагать установку, если программа запущена из случайной папки.</summary>
     public bool OfferInstall { get; set; } = true;
 }
@@ -143,6 +146,12 @@ public sealed class LogSettings
 /// <summary>Проверенные настройки с подставленными папками по умолчанию.</summary>
 public sealed partial record LauncherConfig
 {
+    /// <summary>Номер профиля, который был до появления остальных. Его ветка задана в настройках.</summary>
+    public const string MainProfile = "main";
+
+    /// <summary>Ветки остальных профилей: profile/номер.</summary>
+    public const string ProfilePrefix = "profile/";
+
     public required string GameExe { get; init; }
     public required string GameWorkingDirectory { get; init; }
     public required string GameArguments { get; init; }
@@ -151,7 +160,12 @@ public sealed partial record LauncherConfig
     public required string Backups { get; init; }
     public required string Logs { get; init; }
     public required string Remote { get; init; }
+
+    /// <summary>Ветка выбранного профиля.</summary>
     public required string Branch { get; init; }
+
+    /// <summary>Ветка первого профиля.</summary>
+    public required string MainBranch { get; init; }
     public required string? UserName { get; init; }
     public required string? UserEmail { get; init; }
     public required string CommitMessage { get; init; }
@@ -171,6 +185,38 @@ public sealed partial record LauncherConfig
     public string GameProcessName =>
         GameExe.Length == 0 ? "SnowRunner" : Path.GetFileNameWithoutExtension(GameExe);
 
+    public string ProfileId => Branch == MainBranch ? MainProfile : Branch[ProfilePrefix.Length..];
+
+    /// <summary>Копии выбранного профиля. У первого они лежат прямо в папке копий, как и раньше.</summary>
+    public string ProfileBackups => Branch == MainBranch ? Backups : Path.Combine(Backups, Branch.Replace('/', '-'));
+
+    public LauncherConfig ForProfile(string id) => this with { Branch = id == MainProfile ? MainBranch : ProfilePrefix + id };
+
+    /// <summary>Те же настройки для другой папки репозитория. Профиль берётся тот, который выбран в ней.</summary>
+    public LauncherConfig ForRepository(string folder) => this with { Repository = folder, Branch = SelectedBranch(folder, MainBranch) };
+
+    /// <summary>
+    /// Выбранный профиль хранит сам репозиторий: его рабочие файлы и есть сейвы этого профиля.
+    /// Отдельная настройка могла бы с ними разойтись.
+    /// </summary>
+    static string SelectedBranch(string repository, string main)
+    {
+        const string prefix = "ref: refs/heads/";
+        // Незаконченная смена профиля важнее: файлы уже могли смениться.
+        foreach (var name in new[] { SaveRepository.SwitchFile, "HEAD" })
+        {
+            try
+            {
+                var text = File.ReadAllText(Path.Combine(repository, ".git", name)).Trim();
+                if (text.StartsWith(prefix, StringComparison.Ordinal) && (text[prefix.Length..] == main || IsProfileBranch(text[prefix.Length..]))) return text[prefix.Length..];
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { /* Репозитория ещё нет. */ }
+        }
+        return main;
+    }
+
+    public static bool IsProfileBranch(string branch) => ProfileBranch().IsMatch(branch);
+
     public static LauncherConfig Resolve(Settings settings, AppPaths paths)
     {
         var history = settings.History;
@@ -187,6 +233,8 @@ public sealed partial record LauncherConfig
         if (!RemoteName().IsMatch(remote))
             throw new LauncherException($"Недопустимое имя сервера в Git: '{remote}'.");
 
+        var branch = NotEmpty(settings.Git.Branch, "ветка");
+        var repository = Folder(settings.Folders.Repository, paths.DefaultRepository, "личного репозитория");
         var exe = Folder(settings.Folders.GameExe, "", "файла игры");
         return new LauncherConfig
         {
@@ -195,11 +243,12 @@ public sealed partial record LauncherConfig
                 exe.Length == 0 ? "" : Path.GetDirectoryName(exe) ?? "", "рабочей папки игры"),
             GameArguments = settings.Game.Arguments?.Trim() ?? "",
             SharedSaves = Folder(settings.Folders.SharedSaves, paths.DefaultSharedSaves, "папки сейвов игры"),
-            Repository = Folder(settings.Folders.Repository, paths.DefaultRepository, "личного репозитория"),
+            Repository = repository,
             Backups = Folder(settings.Folders.Backups, paths.DefaultBackups, "локальных копий"),
             Logs = Folder(settings.Folders.Logs, paths.DefaultLogs, "логов"),
             Remote = remote,
-            Branch = NotEmpty(settings.Git.Branch, "ветка"),
+            Branch = SelectedBranch(repository, branch),
+            MainBranch = branch,
             UserName = Trimmed(settings.Git.UserName),
             UserEmail = Trimmed(settings.Git.UserEmail),
             CommitMessage = NotEmpty(settings.Git.CommitMessage, "подпись снимков"),
@@ -249,4 +298,7 @@ public sealed partial record LauncherConfig
 
     [GeneratedRegex(@"^[A-Za-z0-9_][A-Za-z0-9._/-]*$")]
     private static partial Regex RemoteName();
+
+    [GeneratedRegex("^" + ProfilePrefix + "[0-9a-f]{8}$")]
+    private static partial Regex ProfileBranch();
 }

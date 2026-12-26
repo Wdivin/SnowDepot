@@ -67,12 +67,13 @@ public static partial class ErrorReport
             .Select(x => (new Regex(string.Join(@"[\\/]+", x.Path!.TrimEnd('\\', '/').Split('\\', '/').Select(Regex.Escape)), RegexOptions.IgnoreCase), x.Mark))
             .ToList();
 
+        var profiles = ProfileNames.Known(paths).Names.Values.Select(x => (Name: (string?)x, Mark: "<имя профиля>"));
         var names = new (string? Name, string Mark)[]
         {
             (settings.Git.ComputerName, "<компьютер>"), (Environment.MachineName, "<компьютер>"),
             (Environment.UserName, "<пользователь>"), (settings.Git.UserName, "<автор>"), (Environment.UserDomainName, "<домен>"),
         };
-        result.AddRange(names.Where(x => !string.IsNullOrWhiteSpace(x.Name)).OrderByDescending(x => x.Name!.Length)
+        result.AddRange(names.Concat(profiles).Where(x => !string.IsNullOrWhiteSpace(x.Name)).OrderByDescending(x => x.Name!.Length)
             .Select(x => (new Regex($@"(?<!\w){Regex.Escape(x.Name!.Trim())}(?!\w)", RegexOptions.IgnoreCase), x.Mark)));
         return result;
     }

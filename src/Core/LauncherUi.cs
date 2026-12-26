@@ -8,10 +8,14 @@ public enum ConflictChoice { Server, Offline }
 public enum SyncOutcome { Same, Loaded, Sent, Offline }
 
 /// <summary>Крупные шаги для показа хода работы. Стадии сессии подробнее и записываются в манифест.</summary>
-public enum LauncherStep { Recover, Copy, Sync, Restore, Edit, Prepare, Game, Save, Upload, Compact }
+public enum LauncherStep { Recover, Copy, Sync, Restore, Edit, Prepare, Game, Save, Upload, Compact, Switch, Download, Create }
 
 /// <summary>Снимок сохранений: когда и где сделан и что внутри, если это удалось прочитать.</summary>
-public sealed record SnapshotInfo(string Commit, string Date, string Origin, SaveSummary? Summary);
+public sealed record SnapshotInfo(string Commit, string Date, string Origin, SaveSummary? Summary)
+{
+    /// <summary>В игре ещё не создано ни одного сохранения.</summary>
+    public bool Fresh { get; init; }
+}
 
 /// <summary>
 /// Всё общение логики с пользователем. Консоль и окно реализуют его по-своему,

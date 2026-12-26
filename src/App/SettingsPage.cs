@@ -135,7 +135,7 @@ sealed class SettingsPage : UserControl
         card.Children.Add(address);
         card.Children.Add(FormParts.Row(Idle(FormParts.Command("Загрузить с сервера…", () => AppHost.Start(Clone()))),
             Idle(FormParts.Command("Скопировать из папки…", () => AppHost.Start(CopyRepository())))));
-        Text(card, "Ветка", null, x => x.Git.Branch, (x, v) => x.Git.Branch = v ?? "");
+        Text(card, "Ветка", "Первого профиля, у остальных свои", x => x.Git.Branch, (x, v) => x.Git.Branch = v ?? "");
         Text(card, "Имя сервера в Git", "Почти всегда origin", x => x.Git.Remote, (x, v) => x.Git.Remote = v ?? "");
 
         card = FormParts.Card(tab, "Подпись сейвов");
@@ -170,6 +170,7 @@ sealed class SettingsPage : UserControl
         Choice(card, "После игры", x => x.App.AfterGame, (x, v) => x.App.AfterGame = v,
             (AfterGame.Show, "Показать окно"), (AfterGame.Tray, "Не показывать"), (AfterGame.Exit, "Закрыть SnowDepot"));
         Check(card, "Крестик прячет окно к часам, а не закрывает SnowDepot", x => x.App.CloseToTray, (x, v) => x.App.CloseToTray = v);
+        Check(card, "При запуске спрашивать, кто играет, если профилей несколько", x => x.App.AskProfile, (x, v) => x.App.AskProfile = v);
         Check(card, "Показывать уведомления", x => x.App.Notifications, (x, v) => x.App.Notifications = v);
     }
 

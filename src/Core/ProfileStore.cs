@@ -1,0 +1,175 @@
+using System.Security.Cryptography;
+
+namespace SnowDepot;
+
+public enum ProfileState
+{
+    /// <summary>Сервер ещё не ответил.</summary>
+    Unknown,
+    Synchronized,
+    /// <summary>Здесь есть неотправленные сейвы.</summary>
+    Unsent,
+    NewerOnServer,
+    /// <summary>Разные сейвы здесь и на сервере.</summary>
+    Diverged,
+    /// <summary>На этом компьютере профиля ещё нет.</summary>
+    ServerOnly,
+    /// <summary>На сервере профиля уже нет.</summary>
+    Removed,
+}
+
+/// <param name="Id">Постоянный номер, не зависит от имени.</param>
+/// <param name="Name">Имя для показа.</param>
+/// <param name="Selected">Этот профиль загрузится в игру.</param>
+/// <param name="State">Что с его сейвами на сервере.</param>
+/// <param name="Snapshot">Последние сейвы: с сервера, если они новее.</param>
+public sealed record ProfileInfo(string Id, string Name, bool Selected, ProfileState State, SnapshotInfo? Snapshot);
+
+/// <summary>Список профилей для показа. Ничего не меняет.</summary>
+public static class ProfileList
+{
+    /// <summary>Профили этого компьютера, без сети.</summary>
+    public static IReadOnlyList<ProfileInfo> Read(LauncherConfig config, AppPaths paths)
+    {
+        var log = new LogWriter(new SilentUi());
+        var repository = new SaveRepository(config, log, new SilentUi());
+        var names = ProfileNames.Known(paths, repository.ServerAddress());
+        return Sort(repository.LocalProfiles().Select(id =>
+            new ProfileInfo(id, names.Of(id), id == config.ProfileId, ProfileState.Unknown, Describe(config, id, log))));
+    }
+
+    /// <summary>
+    /// Профили здесь и на сервере. Сами сейвы не загружаются: только список снимков и файлы с картой, рангом и деньгами.
+    /// </summary>
+    public static IReadOnlyList<ProfileInfo> ReadServer(LauncherConfig config, AppPaths paths)
+    {
+        var log = new LogWriter(new SilentUi());
+        var repository = new SaveRepository(config, log, new SilentUi());
+        var heads = ServerHeads.Read(new GitClient(config.Repository, config.Remote, config.NetworkTimeout, log), config, all: true);
+        var address = repository.ServerAddress();
+        var names = ProfileNames.Refresh(paths, config, address, heads.Names, log);
+        var local = repository.LocalProfiles();
+        var states = local.ToDictionary(x => x, x => new SaveRepository(config.ForProfile(x), log, new SilentUi()).CompareWith(heads).State switch
+        {
+            ServerState.Synchronized => ProfileState.Synchronized,
+            ServerState.Unsent => ProfileState.Unsent,
+            ServerState.NewerOnServer => ProfileState.NewerOnServer,
+            ServerState.Diverged => ProfileState.Diverged,
+            _ => ProfileState.Removed,
+        });
+        foreach (var id in heads.Profiles.Keys.Except(local)) states[id] = ProfileState.ServerOnly;
+
+        var remote = states.Where(x => x.Value is ProfileState.ServerOnly or ProfileState.NewerOnServer or ProfileState.Diverged).Select(x => x.Key).ToArray();
+        var catalog = new ServerCatalog(paths, config, address, log);
+        var latest = remote.Length == 0 ? null : catalog.Latest(remote.ToDictionary(x => config.ForProfile(x).Branch, x => heads.Profiles[x]));
+        return Sort(states.Select(x =>
+        {
+            var (id, state) = x;
+            var here = local.Contains(id) ? Describe(config, id, log) : null;
+            if (latest?.GetValueOrDefault(config.ForProfile(id).Branch) is { } record)
+            {
+                // Сжатие истории на другом компьютере меняет коммиты, но не сейвы.
+                if (here is not null && record.Tree == repository.TreeOf(here.Commit)) state = ProfileState.Synchronized;
+                else here = catalog.Describe(record);
+            }
+            return new ProfileInfo(id, names.Of(id), id == config.ProfileId, state, here);
+        }));
+    }
+
+    static SnapshotInfo Describe(LauncherConfig config, string id, LogWriter log) =>
+        new SaveRepository(config, log, new SilentUi()).Describe("refs/heads/" + config.ForProfile(id).Branch);
+
+    static ProfileInfo[] Sort(IEnumerable<ProfileInfo> items) =>
+        [.. items.OrderBy(x => x.Id != LauncherConfig.MainProfile).ThenBy(x => x.Name, StringComparer.CurrentCultureIgnoreCase)];
+}
+
+/// <summary>
+/// Создание, переименование и удаление профилей. Сервер меняется одной отправкой: ветка профиля и имена
+/// появляются или исчезают вместе. Поэтому нужна связь.
+/// </summary>
+sealed class ProfileStore(AppPaths paths, LauncherConfig config, LogWriter log)
+{
+    const string NamesRef = "refs/heads/" + ProfileNames.Branch;
+    readonly GitClient git = new(config.Repository, config.Remote, config.NetworkTimeout, log);
+
+    string Address => git.Run("remote", "get-url", config.Remote);
+
+    /// <summary>Отправляет первый снимок профиля. Возвращает номер.</summary>
+    public string Create(string name, string commit)
+    {
+        var id = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(4));
+        var profile = config.ForProfile(id);
+        var branch = "refs/heads/" + profile.Branch;
+        Publish(names => Rename(names, id, name), [$"--force-with-lease={branch}:"], [$"{commit}:{branch}"]);
+        git.Run("update-ref", branch, commit);
+        git.Run("update-ref", $"refs/remotes/{config.Remote}/{profile.Branch}", commit);
+        log.Ok($"Профиль {id} создан.");
+        return id;
+    }
+
+    public void Rename(string id, string name) => Publish(names => Rename(names, id, name), [], []);
+
+    static void Rename(ProfileNames names, string id, string name)
+    {
+        if (names.IsTaken(name, except: id)) throw new LauncherException($"Профиль «{name}» уже есть. Выбери другое имя.");
+        names.Names[id] = name;
+    }
+
+    /// <summary>Удаляет профиль на сервере вместе с его отложенными вариантами.</summary>
+    /// <param name="id">Номер профиля.</param>
+    /// <param name="expected">Снимок на сервере, для которого уже есть копия. null — ветки там нет.</param>
+    /// <param name="variants">Ветки отложенных вариантов.</param>
+    public void Delete(string id, string? expected, IReadOnlyList<string> variants)
+    {
+        var branch = "refs/heads/" + config.ForProfile(id).Branch;
+        string[] refs = expected is null ? [] : [":" + branch];
+        string[] leases = expected is null ? [] : [$"--force-with-lease={branch}:{expected}"];
+        Publish(names => names.Names.Remove(id), leases, [.. refs, .. variants.Select(x => ":" + x)]);
+    }
+
+    public ServerHeads ReadServer()
+    {
+        try { return ServerHeads.Read(git, config, all: true); }
+        catch (GitException ex) when (ex.RemoteUnavailable) { throw NoConnection(ex); }
+    }
+
+    static LauncherException NoConnection(GitException ex) =>
+        new("Нет связи с сервером. Создать, переименовать или удалить профиль можно только со связью.", ex);
+
+    void Publish(Action<ProfileNames> change, string[] leases, string[] refs)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            var server = ReadServer();
+            var names = ProfileNames.Refresh(paths, config, Address, server.Names, log);
+            names.RequireKnownSchema();
+            change(names);
+            var commit = Commit(names);
+            try
+            {
+                // Имена могли успеть измениться на другом компьютере: тогда сервер откажет и всё повторится с новыми.
+                git.RunNetwork(["push", "--atomic", "--progress", $"--force-with-lease={NamesRef}:{server.Names}", .. leases,
+                    config.Remote, $"{commit}:{NamesRef}", .. refs]);
+            }
+            catch (GitException ex) when (ex.RemoteUnavailable) { throw NoConnection(ex); }
+            catch (GitException) when (attempt < 3 && ReadServer().Names != server.Names) { continue; }
+            names.Remember(paths, Address, commit);
+            return;
+        }
+    }
+
+    /// <summary>Запись без истории: прежние имена никому не нужны.</summary>
+    string Commit(ProfileNames names)
+    {
+        var folder = Path.Combine(config.Repository, ".git", $"snowdepot-names-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(folder);
+        try
+        {
+            File.WriteAllText(Path.Combine(folder, ProfileNames.FileName), names.ToJson());
+            var temporary = new Dictionary<string, string> { ["GIT_INDEX_FILE"] = Path.Combine(folder, "index"), ["GIT_WORK_TREE"] = folder };
+            git.RunWith(temporary, "add", "-f", "--", ProfileNames.FileName);
+            return git.Run("commit-tree", git.RunWith(temporary, "write-tree"), "-m", "SnowDepot: профили");
+        }
+        finally { FileTree.Delete(folder); }
+    }
+}

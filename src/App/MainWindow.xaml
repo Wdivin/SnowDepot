@@ -16,6 +16,7 @@
       <ListBox x:Name="Menu" BorderThickness="0" Background="Transparent" AutomationProperties.Name="Разделы"
                SelectionChanged="OnMenuChanged">
         <ListBoxItem Tag="home" Content="Главная" />
+        <ListBoxItem Tag="profiles" Content="Профили" />
         <ListBoxItem Tag="history" Content="История" />
         <ListBoxItem Tag="settings" Content="Настройки" />
         <ListBoxItem Tag="log" Content="Журнал" />

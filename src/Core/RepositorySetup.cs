@@ -17,10 +17,11 @@ public sealed class RepositorySetup(AppPaths paths, ILauncherUi ui)
         RequireNoSession(target);
         RequireTarget(target);
 
-        var origin = new SaveRepository(target with { Repository = source }, log, ui);
+        var from = target.ForRepository(source);
+        var origin = new SaveRepository(from, log, ui);
         origin.Validate(checkServer: false);
         origin.ValidateSnapshot();
-        if (origin.HasUnsentWork())
+        if (origin.HasUnsentWork() || origin.LocalProfiles().Any(x => new SaveRepository(from.ForProfile(x), log, ui).UnsentSnapshots().Count > 0))
             throw new LauncherException("В исходном репозитории есть неотправленные сейвы. Сначала отправь их: " +
                 "запусти игру прежним способом с интернетом и дождись завершения.");
         var size = FileTree.Size(source);
@@ -28,7 +29,7 @@ public sealed class RepositorySetup(AppPaths paths, ILauncherUi ui)
             throw new LauncherException($"Недостаточно места для копии репозитория. Нужно не менее {FileTree.FormatBytes(size + (64L << 20))}.");
 
         Place(target.Repository, folder => new FileTree(log).Mirror(source, folder));
-        new SaveRepository(target, log, ui).Validate(checkServer: false);
+        new SaveRepository(target.ForRepository(target.Repository), log, ui).Validate(checkServer: false);
         log.Ok("Личный репозиторий скопирован и проверен. Прежняя папка не изменена.");
     }
 
@@ -47,9 +48,11 @@ public sealed class RepositorySetup(AppPaths paths, ILauncherUi ui)
             {
                 new GitClient(folder, target.Remote, SignInTime, log).RunNetworkDirect(
                     "clone", "--progress", "--config", "core.autocrlf=false", "--origin", target.Remote,
-                    "--branch", target.Branch, "--", address, ".");
+                    "--single-branch", "--no-tags", "--branch", target.Branch, "--", address, ".");
             }
             catch (GitException ex) { throw Unreachable(ex); }
+            // Остальные профили загрузятся, когда их выберут. Но отправленное должно запоминаться для любой ветки.
+            new GitClient(folder, target.Remote, target.NetworkTimeout, log).Run("config", $"remote.{target.Remote}.fetch", $"+refs/heads/*:refs/remotes/{target.Remote}/*");
         });
         var repository = new SaveRepository(target, log, ui);
         repository.Validate(checkServer: false);

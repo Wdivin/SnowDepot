@@ -45,6 +45,34 @@ static class FormParts
         return control;
     }
 
+    /// <summary>Короткая отметка на цветном фоне.</summary>
+    public static Border Badge(string text, string color, string background)
+    {
+        var label = AppDialog.Styled("Secondary", text);
+        label.SetResourceReference(TextBlock.ForegroundProperty, color);
+        var tag = new Border { Child = label, CornerRadius = new CornerRadius(4), Padding = new Thickness(8, 1, 8, 2), VerticalAlignment = VerticalAlignment.Center };
+        tag.SetResourceReference(Border.BackgroundProperty, background);
+        return tag;
+    }
+
+    /// <summary>Кружок с первой буквой имени профиля.</summary>
+    public static Border Avatar(string name, bool accent)
+    {
+        var letter = AppDialog.Styled("Text", System.Globalization.StringInfo.GetNextTextElement(name).ToUpperInvariant());
+        letter.FontWeight = FontWeights.SemiBold;
+        letter.HorizontalAlignment = HorizontalAlignment.Center;
+        letter.VerticalAlignment = VerticalAlignment.Center;
+        letter.SetResourceReference(TextBlock.ForegroundProperty, accent ? "TextOnAccentFillColorPrimaryBrush" : "TextFillColorPrimaryBrush");
+        var circle = new Border { Child = letter, Width = 36, Height = 36, CornerRadius = new CornerRadius(18), VerticalAlignment = VerticalAlignment.Center };
+        circle.SetResourceReference(Border.BackgroundProperty, accent ? "AccentFillColorDefaultBrush" : "ControlFillColorDefaultBrush");
+        if (!accent)
+        {
+            circle.BorderThickness = new Thickness(1);
+            circle.SetResourceReference(Border.BorderBrushProperty, "ControlStrongStrokeColorDefaultBrush");
+        }
+        return circle;
+    }
+
     public static WrapPanel Row(params UIElement[] items)
     {
         var row = new WrapPanel { Margin = new Thickness(0, 8, 0, 0) };

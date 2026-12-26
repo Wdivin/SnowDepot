@@ -25,11 +25,12 @@ public sealed class SaveHistory(AppPaths paths, LauncherConfig config)
     public IReadOnlyList<HistoryItem> Read() =>
     [
         .. new SaveRepository(config, log, new SilentUi()).History(),
-        .. new SaveCopies(config.Backups, log).List().Select(x => new HistoryItem(HistoryKind.Copy, x.File, $"{x.Made:dd.MM.yyyy HH:mm}", x.Reason switch
+        .. new SaveCopies(config.ProfileBackups, log).List().Select(x => new HistoryItem(HistoryKind.Copy, x.File, $"{x.Made:dd.MM.yyyy HH:mm}", x.Reason switch
         {
             CopyReason.Restore => "Перед возвратом",
             CopyReason.Edit => "Перед изменением денег и опыта",
             CopyReason.Sync => "Перед загрузкой с сервера",
+            CopyReason.Profile => "Перед удалением профиля",
             CopyReason.Replaced => "Сыграно до сбоя, на сервере были новее",
             _ => "Перед игрой",
         }, false)),
@@ -57,7 +58,7 @@ public sealed class SaveHistory(AppPaths paths, LauncherConfig config)
         switch (item.Kind)
         {
             case HistoryKind.Copy:
-                File.Delete(new SaveCopies(config.Backups, log).Find(item.Id).File);
+                File.Delete(new SaveCopies(config.ProfileBackups, log).Find(item.Id).File);
                 break;
             case HistoryKind.Variant:
                 new SaveRepository(config, log, new SilentUi()).DeleteVariant(item.Id);

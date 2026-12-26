@@ -22,6 +22,8 @@ sealed class HistoryPage : UserControl
     readonly ServerBar server;
     readonly Button restore;
     readonly Button edit;
+    readonly Button profile;
+    readonly TextBlock title = AppDialog.Styled("PageTitle", "История");
     readonly Button delete;
     readonly Button show;
     readonly TextBlock reason = AppDialog.Styled("Secondary", "");
@@ -39,6 +41,7 @@ sealed class HistoryPage : UserControl
         restore = FormParts.Command("Играть с этого снимка…", () => AppHost.Start(Restore()), accent: true);
         edit = FormParts.Command("Изменить деньги и опыт…", () => AppHost.Start(Edit()));
         edit.ToolTip = "Меняет текущие сейвы, а не выбранный снимок.";
+        profile = FormParts.Command("Новый профиль отсюда…", () => AppHost.Start(CreateProfile()));
         delete = FormParts.Command("Удалить…", () => AppHost.Start(Delete()));
         show = FormParts.Command("Открыть папку", () => host.OpenFolder(Path.GetDirectoryName(Selected!.Id)!));
         AddSection(HistoryKind.Snapshot, "Снимки", "Появляются после каждой игры и общие для всех твоих компьютеров.");
@@ -47,7 +50,7 @@ sealed class HistoryPage : UserControl
         tabs.SelectionChanged += (_, _) => ShowState();
 
         var top = new StackPanel();
-        top.Children.Add(AppDialog.Styled("PageTitle", "История"));
+        top.Children.Add(title);
         server = new ServerBar(host, expected => AppHost.Start(Sync(expected)), () => { status.Text = ""; AppHost.Start(CheckServer()); }) { Margin = new Thickness(0, 0, 0, 12), Visibility = Visibility.Collapsed };
         server.Changed += ShowServer;
         top.Children.Add(server);
@@ -56,7 +59,7 @@ sealed class HistoryPage : UserControl
         AutomationProperties.SetName(progress, "Ход работы");
         bottom.Children.Add(progress);
         bottom.Children.Add(status);
-        bottom.Children.Add(FormParts.Row(restore, edit, delete, show));
+        bottom.Children.Add(FormParts.Row(restore, edit, profile, delete, show));
         AutomationProperties.SetLiveSetting(reason, AutomationLiveSetting.Polite);
         bottom.Children.Add(reason);
         var layout = new DockPanel { Margin = new Thickness(24, 20, 24, 12) };
@@ -129,6 +132,7 @@ sealed class HistoryPage : UserControl
             return;
         }
 
+        ShowProfile();
         rows.Clear();
         snapshots = [.. items.Where(x => x.Kind == HistoryKind.Snapshot)];
         ShowSnapshots();
@@ -212,7 +216,7 @@ sealed class HistoryPage : UserControl
         head.Children.Add(title);
         if (item.Current)
         {
-            var current = Badge("Играется сейчас", "TextFillColorPrimaryBrush", "SubtleFillColorTertiaryBrush");
+            var current = FormParts.Badge("Играется сейчас", "TextFillColorPrimaryBrush", "SubtleFillColorTertiaryBrush");
             current.Margin = new Thickness(8, 0, 0, 0);
             head.Children.Add(current);
         }
@@ -236,7 +240,7 @@ sealed class HistoryPage : UserControl
         };
         if (text.Length > 0)
         {
-            var tag = Badge(text, color, background);
+            var tag = FormParts.Badge(text, color, background);
             tag.HorizontalAlignment = HorizontalAlignment.Right;
             // Одинаковая ширина: даты стоят друг под другом.
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(160) });
@@ -251,17 +255,16 @@ sealed class HistoryPage : UserControl
         return row;
     }
 
-    static Border Badge(string text, string color, string background)
+    void ShowProfile()
     {
-        var label = AppDialog.Styled("Secondary", text);
-        label.SetResourceReference(TextBlock.ForegroundProperty, color);
-        var tag = new Border { Child = label, CornerRadius = new CornerRadius(4), Padding = new Thickness(8, 1, 8, 2), VerticalAlignment = VerticalAlignment.Center };
-        tag.SetResourceReference(Border.BackgroundProperty, background);
-        return tag;
+        var names = ProfileNames.Known(host.Paths);
+        title.Text = names.Count > 1 ? "История: " + names.Of(config!.ProfileId) : "История";
     }
 
     void ShowServer()
     {
+        // Вместе с ответом сервера могли измениться имена.
+        if (config is not null) ShowProfile();
         // Пока идёт повторная проверка, остаётся прежний список: иначе пропал бы выбранный снимок.
         if (server.View is not null) ShowSnapshots();
         ShowState();
@@ -329,6 +332,19 @@ sealed class HistoryPage : UserControl
         {
             AppDialog.Tell(host.Window, "Сейвы не выбраны", launcher.LastError ?? "Подробности в журнале.");
         }
+    }
+
+    /// <summary>Выбранные сейвы становятся началом нового профиля, нынешний не меняется.</summary>
+    async Task CreateProfile()
+    {
+        if (Selected is not { } item || host.Busy) return;
+        var editor = new ProfileEditor(ProfileNames.Known(host.Paths));
+        if (AppDialog.Ask(host.Window, "Новый профиль с этих сейвов", $"Он начнётся с сейвов от {item.Date} и сразу станет выбранным. Нынешний профиль не изменится.",
+                editor, "Создать", "Отмена") != 0 || !editor.Ready) return;
+        var name = editor.Value;
+        var launcher = new Launcher(host.Paths, host.Ui);
+        if (await host.Run(() => launcher.CreateProfile(name, new ProfileSource.Saves(item))) == LauncherResult.Success) host.Go("home");
+        else AppDialog.Tell(host.Window, "Профиль не создан", launcher.LastError ?? "Подробности в журнале.");
     }
 
     HistoryItem? Current => snapshots.FirstOrDefault(x => x.Current);
@@ -409,6 +425,7 @@ sealed class HistoryPage : UserControl
         var (canRestore, canEdit, why) = Allowed(item);
         restore.IsEnabled = !host.Busy && canRestore;
         edit.IsEnabled = !host.Busy && canEdit;
+        profile.IsEnabled = !host.Busy && item is not null && server.View is { State: not ServerState.Unavailable };
         reason.Text = host.Busy ? "" : why;
         reason.Visibility = reason.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         edit.Visibility = CurrentSection.Kind == HistoryKind.Snapshot ? Visibility.Visible : Visibility.Collapsed;
@@ -421,6 +438,8 @@ sealed class HistoryPage : UserControl
     {
         if (Current is not { } current) return (false, false, "");
         if (server.View is not { } view) return (false, false, "Выбор и правка откроются после проверки сервера.");
+        if (view.State == ServerState.Removed)
+            return (false, false, "Профиля на сервере больше нет. Верни его кнопкой «Вернуть на сервер» или создай новый профиль из этих сейвов.");
         var remote = view.New.Any(x => x.Id == item?.Id);
         // Текущий снимок тоже можно выбрать, если на сервере уже другой: тогда последним станет он.
         var restore = item is not null && (!item.Current || view.State is ServerState.NewerOnServer or ServerState.Diverged) &&

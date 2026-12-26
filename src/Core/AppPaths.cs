@@ -28,6 +28,9 @@ public sealed class AppPaths
     /// <summary>Список снимков сервера без самих сейвов. Служебная папка, создаётся заново при необходимости.</summary>
     public string ServerCatalog => Path.Combine(DataRoot, "ServerCatalog");
 
+    /// <summary>Имена профилей, прочитанные с сервера при последней проверке.</summary>
+    public string ProfilesFile => Path.Combine(DataRoot, "profiles.json");
+
     public string DefaultSharedSaves { get; }
     public string DefaultRepository => Path.Combine(DataRoot, "SavesRepo");
     public string DefaultBackups => Path.Combine(DataRoot, "Backups");

@@ -88,6 +88,9 @@ sealed class ServerBar : DockPanel
                 Show("⇅", "Здесь и на сервере разные сейвы",
                     $"На сервере {New(view)}, а здесь ещё не {Count(view.Unsent.Count, "отправлен", "отправлены", "отправлены")}. Второй вариант уйдёт в «Отложенные».", "Выбрать…", caution);
                 break;
+            case ServerState.Removed:
+                Show("!", "Профиля на сервере больше нет", "Его удалили на другом компьютере. Здесь сейвы целы.", "Вернуть на сервер", caution);
+                break;
             case ServerState.Unavailable:
                 Show("!", "Нет связи с сервером", view.HasNewer
                     ? $"При прошлой проверке на сервере было {New(view)}."

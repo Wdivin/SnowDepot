@@ -102,4 +102,7 @@ sealed class SessionRecord
     [JsonRequired] public string SessionId { get; set; } = "";
     [JsonRequired] public string SharedSaves { get; set; } = "";
     [JsonRequired] public string Repository { get; set; } = "";
+
+    /// <summary>Ветка профиля, в котором играли. Пусто — первый профиль: до версии 1.2 других не было.</summary>
+    public string? Branch { get; set; }
 }

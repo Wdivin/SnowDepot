@@ -118,14 +118,6 @@ public sealed partial class WindowTests
         Assert.Equal(head, box.Head);
 
         static T Find<T>(DependencyObject parent) => Descendants<T>(parent).First();
-        static IEnumerable<T> Descendants<T>(DependencyObject parent)
-        {
-            foreach (var child in LogicalTreeHelper.GetChildren(parent).OfType<DependencyObject>())
-            {
-                if (child is T found) yield return found;
-                foreach (var deeper in Descendants<T>(child)) yield return deeper;
-            }
-        }
     });
 
     [Fact]
@@ -261,11 +253,26 @@ public sealed partial class WindowTests
             finally { Environment.SetEnvironmentVariable("GIT_COMMITTER_DATE", null); }
         }
         Sandbox.Git(box.Repo, "push", "--quiet", "--force", "origin", "main");
+        Assert.Equal(LauncherResult.Success, new Launcher(box.Paths, new SilentUi()).RenameProfile("main", "Андрей"));
+        var older = new SaveHistory(box.Paths, LauncherConfig.Resolve(box.Settings, box.Paths)).Read().Where(x => x.Kind == HistoryKind.Snapshot).ToArray()[3];
+        AddProfile("Маша", new ProfileSource.Saves(older), "2026-12-20T18:20:00");
+        AddProfile("Хардкор", new ProfileSource.NewGame(true), "2026-12-22T20:00:00");
+        Assert.Equal(LauncherResult.Success, new Launcher(box.Paths, new SilentUi()).SelectProfile("main"));
+
+        void AddProfile(string name, ProfileSource source, string date)
+        {
+            Environment.SetEnvironmentVariable("GIT_COMMITTER_DATE", date);
+            try { Assert.Equal(LauncherResult.Success, new Launcher(box.Paths, new SilentUi()).CreateProfile(name, source)); }
+            finally { Environment.SetEnvironmentVariable("GIT_COMMITTER_DATE", null); }
+        }
 
         using var screen = new Screen(box);
         await screen.Until(() => screen.Shows("На сервере те же сейвы"), "состояние сервера");
         CheckNames(screen);
         await UiThread.Shot(screen.Window, "readme-home");
+        await OpenProfiles(screen);
+        CheckNames(screen);
+        await UiThread.Shot(screen.Window, "readme-profiles");
         await OpenHistory(screen, "Снимки", 1);
         await screen.Until(() => screen.Shows("Вашингтон, Бухта Солес") && screen.All<TextBlock>().All(x => x.Text != "…"), "подробности");
         CheckNames(screen);

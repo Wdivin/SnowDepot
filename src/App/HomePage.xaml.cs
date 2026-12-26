@@ -29,8 +29,26 @@ public sealed partial class HomePage : UserControl
         var overview = await Task.Run(() => Overview.Read(host.Paths));
         if (id != request || host.Busy) return null;
         Show(overview);
-        return overview.State == OverviewState.Ready ? await server.Check(overview.Config!) : null;
+        if (overview.State != OverviewState.Ready) return null;
+        var state = await server.Check(overview.Config!);
+        // Вместе с ответом сервера могли измениться имена.
+        if (id == request && !host.Busy)
+        {
+            var names = ProfileNames.Known(host.Paths);
+            ShowProfile(names.Of(overview.Config!.ProfileId), names.Count);
+        }
+        return state;
     }
+
+    void ShowProfile(string name, int count)
+    {
+        ProfileName.Text = name;
+        ProfileAvatar.Child = FormParts.Avatar(name, accent: true);
+        ProfileButton.Content = count > 1 ? "Сменить…" : "Профили…";
+        PlayButton.Content = count > 1 ? "Играть: " + name : "Играть";
+    }
+
+    void OnProfiles(object sender, RoutedEventArgs e) => host.Go("profiles");
 
     void Show(Overview overview)
     {
@@ -38,13 +56,14 @@ public sealed partial class HomePage : UserControl
         SaveCard.Visibility = Visible(ready);
         if (overview.Local is { } local)
         {
-            SavePlace.Text = local.Summary?.Place ?? "Сохранение игры";
+            SavePlace.Text = local.Summary?.Place ?? (local.Fresh ? "Новая игра" : "Сохранение игры");
             SaveProgress.Text = local.Summary is null ? "" : WindowUi.Progress(local.Summary);
             SaveProgress.Visibility = Visible(local.Summary is not null);
             SaveOrigin.Text = $"Сохранено {local.Date}, {local.Origin}";
         }
         PlayButton.Visibility = Visible(ready || overview.State == OverviewState.Interrupted);
-        PlayButton.Content = ready ? "Играть" : "Восстановить и играть";
+        if (ready) ShowProfile(overview.Profile, overview.Profiles);
+        else PlayButton.Content = "Восстановить и играть";
 
         switch (overview.State)
         {
@@ -59,7 +78,8 @@ public sealed partial class HomePage : UserControl
                 Notice("Игра уже идёт", overview.Message!, ("Проверить снова", () => AppHost.Start(Refresh())));
                 break;
             case OverviewState.Interrupted:
-                Notice("Прошлая игра не завершена", "Компьютер или SnowDepot выключились раньше времени. Сыгранное можно сохранить, а общую папку вернуть на место.",
+                Notice("Прошлая игра не завершена", "Компьютер или SnowDepot выключились раньше времени. Сыгранное можно сохранить" +
+                    (overview.Profiles > 1 ? $" в профиль «{overview.Profile}»" : "") + ", а общую папку вернуть на место.",
                     ("Только восстановить", () => AppHost.Start(Execute(x => x.Recover()))));
                 break;
             case OverviewState.Ready when host.CanInstall && host.LoadSettings().App.OfferInstall:
@@ -148,6 +168,9 @@ public sealed partial class HomePage : UserControl
         LauncherStep.Game => ("Игра запущена", "Когда выйдешь из игры, сейвы сохранятся сами. Не закрывай SnowDepot."),
         LauncherStep.Save => ("Сохраняю прогресс", "Не выключай компьютер."),
         LauncherStep.Upload => ("Отправляю сейвы на сервер", ""),
+        LauncherStep.Create => ("Создаю профиль", ""),
+        LauncherStep.Download => ("Загружаю профиль с сервера", "Первый раз это может занять пару минут."),
+        LauncherStep.Switch => ("Меняю профиль", ""),
         _ => ("Сжимаю историю", "Осталось немного."),
     };
 

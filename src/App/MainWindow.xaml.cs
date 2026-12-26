@@ -30,7 +30,8 @@ public sealed partial class MainWindow : Window
         Closing += OnClosing;
         Loaded += (_, _) => AppHost.Start(CheckUpdates());
         host.Ui.Progressed += step => { if (step == LauncherStep.Game) host.HideForGame(); };
-        Show(File.Exists(host.Paths.SettingsFile) ? "home" : "setup");
+        Show(!File.Exists(host.Paths.SettingsFile) ? "setup"
+            : host.LoadSettings().App.AskProfile && ProfileNames.Known(host.Paths).Count > 1 ? "profiles" : "home");
     }
 
     internal object CurrentPage => Page.Content;
@@ -57,6 +58,7 @@ public sealed partial class MainWindow : Window
             "settings" => settings ??= new SettingsPage(host),
             "log" => log,
             "history" => new HistoryPage(host),
+            "profiles" => new ProfilesPage(host),
             "setup" => new SetupPage(host),
             _ => home,
         };

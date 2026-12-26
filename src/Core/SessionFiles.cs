@@ -64,12 +64,13 @@ sealed class SessionFiles(string sharedSaves, AppPaths paths, LogWriter log)
         File.Delete(paths.SessionRecordFile);
     }
 
-    public void SaveRecord(SessionManifest session, string repository) =>
+    public void SaveRecord(SessionManifest session, string repository, string branch) =>
         AtomicFile.Write(paths.SessionRecordFile, JsonSerializer.Serialize(new SessionRecord
         {
             SessionId = session.SessionId,
             SharedSaves = Shared,
             Repository = repository,
+            Branch = branch,
         }, Settings.Json));
 
     /// <summary>Папки незавершённой сессии из личной записи, если она ещё действительна.</summary>

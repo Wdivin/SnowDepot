@@ -62,7 +62,10 @@ public sealed class Launcher(AppPaths paths, ILauncherUi ui)
             FinishSession();
             return LauncherResult.Success;
         }
-        ImportPlayed(OpenRepository(config! with { Repository = recovered.Repository }), recovered.Repair);
+        var played = recovered.For(config!);
+        ImportPlayed(OpenRepository(played), recovered.Repair);
+        // Сессия скрипта относится к первому профилю, а выбран мог быть другой.
+        if (played.Repository == config!.Repository && played.Branch != config.Branch) OpenRepository(config);
         return LauncherResult.Success;
     });
 
@@ -74,7 +77,7 @@ public sealed class Launcher(AppPaths paths, ILauncherUi ui)
         if (recovered is not null)
         {
             if (recovered.Repair.HasPlayed)
-                ImportPlayed(OpenRepository(config! with { Repository = recovered.Repository }), recovered.Repair);
+                ImportPlayed(OpenRepository(recovered.For(config!)), recovered.Repair);
             else
                 FinishSession();
         }
@@ -94,10 +97,11 @@ public sealed class Launcher(AppPaths paths, ILauncherUi ui)
         if (config is null) throw error!;
         var repository = OpenWithoutGame(config);
         // Копия нужна, только если сейвы сейчас заменятся. Старые здесь не удаляются: одну из них игрок мог выбрать для возврата.
-        if (config.Copies && repository.CompareWithServer().State is ServerState.NewerOnServer or ServerState.Diverged)
+        var state = repository.CompareWithServer(out _).State;
+        if (config.Copies && state is ServerState.NewerOnServer or ServerState.Diverged)
         {
             ui.Progress(LauncherStep.Copy);
-            new SaveCopies(config.Backups, log).Make(repository.Saves, CopyReason.Sync);
+            new SaveCopies(config.ProfileBackups, log).Make(repository.Saves, CopyReason.Sync);
         }
         var before = repository.CurrentTree;
         // Если разное есть и здесь, и на сервере, решает игрок.
@@ -107,8 +111,16 @@ public sealed class Launcher(AppPaths paths, ILauncherUi ui)
             : repository.CurrentTree != before ? SyncOutcome.Loaded
             : result is SyncResult.LocalAhead or SyncResult.OfflineChosen ? SyncOutcome.Sent
             : SyncOutcome.Same;
+        if (state == ServerState.Removed && result == SyncResult.LocalAhead) RestoreName(config);
         return LauncherResult.Success;
     });
+
+    /// <summary>Профиль вернулся на сервер, а имя пропало вместе с ним. Неудача не важна: переименовать можно и позже.</summary>
+    void RestoreName(LauncherConfig config)
+    {
+        try { new ProfileStore(paths, config, log).Rename(config.ProfileId, ProfileNames.Known(paths).Of(config.ProfileId)); }
+        catch (LauncherException ex) { log.Warn(ex.Message); }
+    }
 
     /// <summary>После возврата или правки: сейвы записаны, но ещё не отправлены.</summary>
     public bool Unsent { get; private set; }
@@ -153,7 +165,7 @@ public sealed class Launcher(AppPaths paths, ILauncherUi ui)
             if (config is null) throw error!;
             if (reason == CopyReason.Edit) RequireGameStopped(config);
             var repository = OpenWithoutGame(config);
-            var copies = new SaveCopies(config.Backups, log);
+            var copies = new SaveCopies(config.ProfileBackups, log);
             ui.Progress(LauncherStep.Copy);
             // Возврат ведёт к уже игравшему сейву, а правка — к новому, поэтому без копии она не делается.
             if (!copies.Make(repository.Saves, reason) && reason == CopyReason.Edit)
@@ -164,6 +176,143 @@ public sealed class Launcher(AppPaths paths, ILauncherUi ui)
             return LauncherResult.Success;
         });
 
+    // ---- профили ----
+
+    /// <summary>Номер профиля, созданного последним.</summary>
+    public string? CreatedProfile { get; private set; }
+
+    /// <summary>Папка с копиями сейвов удалённого профиля.</summary>
+    public string? DeletedCopies { get; private set; }
+
+    /// <summary>Делает профиль текущим. Если на этом компьютере его нет, загружает с сервера.</summary>
+    public LauncherResult SelectProfile(string id) => Guarded("Смена профиля", exclusive: true, (config, error) =>
+    {
+        if (config is null) throw error!;
+        OpenWithoutGame(config);
+        Select(config.ForProfile(id));
+        return LauncherResult.Success;
+    });
+
+    void Select(LauncherConfig target)
+    {
+        var repository = new SaveRepository(target, log, ui);
+        if (!repository.HasBranch)
+        {
+            ui.Progress(LauncherStep.Download);
+            repository.Download();
+        }
+        ui.Progress(LauncherStep.Switch);
+        OpenRepository(target);
+        log.Ok("Профиль выбран.");
+    }
+
+    /// <summary>Создаёт профиль и делает его текущим.</summary>
+    public LauncherResult CreateProfile(string name, ProfileSource source) => Guarded("Новый профиль", exclusive: true, (config, error) =>
+    {
+        if (config is null) throw error!;
+        name = ProfileNames.Check(name);
+        var repository = OpenWithoutGame(config);
+        ui.Progress(LauncherStep.Create);
+        var copies = new SaveCopies(config.ProfileBackups, log);
+        var commit = source switch
+        {
+            ProfileSource.NewGame x => FromFolder(saves => StartNewGame(repository.Saves, saves, x.KeepSettings)),
+            ProfileSource.Folder x => FromFolder(saves => ProfileImport.Read(x.Path, saves, log)),
+            ProfileSource.Saves { Item.Kind: HistoryKind.Copy } x => FromFolder(saves => copies.Extract(copies.Find(x.Item.Id), saves)),
+            ProfileSource.Saves { Item.Kind: HistoryKind.Variant } x => repository.StartFrom(SaveRepository.VariantRef(config.Remote, x.Item.Id)),
+            ProfileSource.Saves x => repository.StartFrom(x.Item?.Id ?? "HEAD"),
+            _ => throw new InvalidOperationException(),
+        };
+        ui.Progress(LauncherStep.Upload);
+        CreatedProfile = new ProfileStore(paths, config, log).Create(name, commit);
+        Select(config.ForProfile(CreatedProfile));
+        return LauncherResult.Success;
+
+        string FromFolder(Action<string> fill) => InTemporaryFolder(saves =>
+        {
+            Directory.CreateDirectory(saves);
+            fill(saves);
+            return repository.StartFromFolder(saves);
+        });
+    });
+
+    /// <summary>Язык, графика, мышь и руль. Прогресс и достижения лежат в других файлах.</summary>
+    static readonly string[] GameSettingsFiles = ["user_settings.cfg", "video.cfg"];
+
+    static void StartNewGame(string current, string saves, bool keepSettings)
+    {
+        foreach (var name in GameSettingsFiles.Where(x => keepSettings && File.Exists(Path.Combine(current, x))))
+            File.Copy(Path.Combine(current, name), Path.Combine(saves, name));
+        File.WriteAllText(Path.Combine(saves, SaveRepository.NewGameFile), "");
+    }
+
+    public LauncherResult RenameProfile(string id, string name) => Guarded("Переименование профиля", exclusive: true, (config, error) =>
+    {
+        if (config is null) throw error!;
+        name = ProfileNames.Check(name);
+        OpenWithoutGame(config);
+        new ProfileStore(paths, config, log).Rename(id, name);
+        log.Ok("Профиль переименован.");
+        return LauncherResult.Success;
+    });
+
+    /// <summary>Удаляет профиль здесь и на сервере. Его последние сейвы и прежние копии остаются в папке копий.</summary>
+    public LauncherResult DeleteProfile(string id) => Guarded("Удаление профиля", exclusive: true, (config, error) =>
+    {
+        if (config is null) throw error!;
+        if (id == LauncherConfig.MainProfile) throw new LauncherException("Первый профиль удалить нельзя.");
+        if (id == config.ProfileId) throw new LauncherException("Этот профиль сейчас выбран. Сначала выбери другой.");
+        OpenWithoutGame(config);
+        var target = config.ForProfile(id);
+        var repository = new SaveRepository(target, log, ui);
+        var store = new ProfileStore(paths, config, log);
+        var server = store.ReadServer().Profiles.GetValueOrDefault(id);
+        if (server is not null)
+        {
+            ui.Progress(LauncherStep.Download);
+            repository.FetchLatest();
+        }
+
+        ui.Progress(LauncherStep.Copy);
+        var copies = new SaveCopies(target.ProfileBackups, log);
+        foreach (var commit in repository.LatestSaves())
+        {
+            InTemporaryFolder(saves =>
+            {
+                repository.Extract(commit, Path.GetDirectoryName(saves)!);
+                if (FileTree.HasSaves(saves) && !copies.Make(saves, CopyReason.Profile))
+                    throw new LauncherException("Не удалось сделать копию сейвов, поэтому профиль не удалён. Причина в журнале.");
+                return true;
+            });
+        }
+        var name = ProfileNames.Known(paths).Of(id);
+        ui.Progress(LauncherStep.Upload);
+        store.Delete(id, server, server is null ? [] : repository.ServerVariants());
+        repository.Forget();
+        DeletedCopies = KeepCopies(config, target.ProfileBackups, name);
+        log.Ok($"Профиль {id} удалён.");
+        return LauncherResult.Success;
+    });
+
+    /// <summary>Переносит копии удалённого профиля в папку с понятным именем.</summary>
+    string? KeepCopies(LauncherConfig config, string folder, string name)
+    {
+        if (!Directory.Exists(folder)) return null;
+        var target = Path.Combine(config.Backups, "Удалённые профили",
+            $"{string.Concat(name.Select(x => Path.GetInvalidFileNameChars().Contains(x) ? '_' : x)).TrimEnd('.', ' ')} {DateTime.Now:yyyy-MM-dd HH-mm-ss}");
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            Directory.Move(folder, target);
+            return target;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            log.Warn($"Копии удалённого профиля остались в прежней папке: {ex.Message}");
+            return folder;
+        }
+    }
+
     SaveRepository OpenWithoutGame(LauncherConfig config)
     {
         if (Locate(config).Files.HasManifest)
@@ -173,7 +322,7 @@ public sealed class Launcher(AppPaths paths, ILauncherUi ui)
     }
 
     /// <summary>Даёт папку remote для подготовки сейвов и потом убирает её.</summary>
-    bool InTemporaryFolder(Func<string, bool> action)
+    T InTemporaryFolder<T>(Func<string, T> action)
     {
         var folder = Path.Combine(paths.DataRoot, "restore-" + Guid.NewGuid().ToString("N")[..8]);
         try { return action(Path.Combine(folder, "remote")); }
@@ -247,6 +396,7 @@ public sealed class Launcher(AppPaths paths, ILauncherUi ui)
     SaveRepository OpenRepository(LauncherConfig config)
     {
         var repository = new SaveRepository(config, log, ui);
+        repository.SelectProfile();
         repository.Validate(checkServer: false);
         repository.ValidateIdentity();
         repository.ApplyGitConfig();
@@ -263,21 +413,25 @@ public sealed class Launcher(AppPaths paths, ILauncherUi ui)
     /// Папки незавершённой сессии берутся из личной записи: настройки могли измениться или потеряться.
     /// Сессию скрипта записи не имеет, для неё подходят папки из настроек.
     /// </summary>
-    (SessionFiles Files, string? Repository) Locate(LauncherConfig? config)
+    (SessionFiles Files, SessionRecord? Record) Locate(LauncherConfig? config)
     {
         var record = SessionFiles.FindRecord(paths, log);
-        if (record is not null) return (new SessionFiles(record.SharedSaves, paths, log), record.Repository);
+        if (record is not null) return (new SessionFiles(record.SharedSaves, paths, log), record);
         var shared = config?.SharedSaves ?? paths.DefaultSharedSaves;
         PathGuard.RequireSafeShared(shared, paths);
         return (new SessionFiles(shared, paths, log), null);
     }
 
-    sealed record Recovered(RepairResult Repair, string Repository);
+    sealed record Recovered(RepairResult Repair, SessionRecord? Record)
+    {
+        /// <summary>Сыгранное возвращается в тот репозиторий и профиль, с которыми началась игра.</summary>
+        public LauncherConfig For(LauncherConfig config) => config with { Repository = Record?.Repository ?? config.Repository, Branch = Record?.Branch ?? config.MainBranch };
+    }
 
     /// <summary>Возвращает общую папку на место. Выполняется раньше любых проверок Git и настроек.</summary>
     Recovered? RestoreFiles(LauncherConfig? config)
     {
-        var (location, recordedRepository) = Locate(config);
+        var (location, record) = Locate(config);
         if (!location.HasManifest) return null;
         ui.Progress(LauncherStep.Recover);
 
@@ -307,7 +461,7 @@ public sealed class Launcher(AppPaths paths, ILauncherUi ui)
         {
             location.Write(pending, SessionStage.OriginalRestored);
         }
-        return new Recovered(repair, recordedRepository ?? config?.Repository ?? paths.DefaultRepository);
+        return new Recovered(repair, record);
     }
 
     void RecoverWithoutSettings(LauncherException error)
@@ -357,7 +511,7 @@ public sealed class Launcher(AppPaths paths, ILauncherUi ui)
         {
             // До сверки: она может заменить сейвы этого компьютера вариантом с сервера.
             ui.Progress(LauncherStep.Copy);
-            var copies = new SaveCopies(config.Backups, log);
+            var copies = new SaveCopies(config.ProfileBackups, log);
             copies.Make(repository.Saves, CopyReason.Game);
             copies.Trim(config.CopyCount, config.CopyDays);
         }
@@ -382,7 +536,7 @@ public sealed class Launcher(AppPaths paths, ILauncherUi ui)
             Offline = offline,
             Started = DateTimeOffset.Now.ToString("o"),
         };
-        files.SaveRecord(session, repository.Root);
+        files.SaveRecord(session, repository.Root, config.Branch);
         files.Write(session, SessionStage.Prepared);
 
         files.Write(session, SessionStage.OriginalMoveStarted);

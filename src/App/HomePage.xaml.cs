@@ -160,6 +160,7 @@ public sealed partial class HomePage : UserControl
         LauncherStep.Copy => ("Делаю копию сейвов", "Она останется на этом компьютере."),
         LauncherStep.Sync => ("Сверяю сейвы с сервером", ""),
         LauncherStep.Restore => ("Возвращаю выбранные сейвы", ""),
+        LauncherStep.Edit => ("Меняю деньги и опыт", ""),
         LauncherStep.Prepare => ("Подготавливаю сейвы", ""),
         LauncherStep.Game => ("Игра запущена", "Когда выйдешь из игры, сейвы сохранятся сами. Не закрывай SnowDepot."),
         LauncherStep.Save => ("Сохраняю прогресс", "Не выключай компьютер."),

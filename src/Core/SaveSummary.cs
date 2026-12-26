@@ -7,6 +7,10 @@ namespace SnowDepot;
 /// <summary>Главное из файла CompleteSave: по этим данным игрок узнаёт своё сохранение.</summary>
 public sealed partial record SaveSummary(long Money, int Rank, string? Level, DateTimeOffset? SavedAt)
 {
+    public long Experience { get; init; }
+
+    public SaveProgress Progress => new(Money, Rank, Experience);
+
     // Коды и названия сверены с maprunner.info. Неизвестный регион показывается кодом.
     static readonly Dictionary<string, (string Region, string[] Maps)> Places = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -66,7 +70,7 @@ public sealed partial record SaveSummary(long Money, int Rank, string? Level, Da
                 var level = value.TryGetProperty("lastLoadedLevel", out var map) && map.ValueKind == JsonValueKind.String
                     ? map.GetString()
                     : null;
-                return new SaveSummary(Number(profile, "money"), (int)Number(profile, "rank"), level, Time(value));
+                return new SaveSummary(Number(profile, "money"), (int)Number(profile, "rank"), level, Time(value)) { Experience = Number(profile, "experience") };
             }
         }
         catch (Exception ex) when (ex is JsonException or InvalidOperationException) { /* Данных не будет. */ }

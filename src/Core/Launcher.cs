@@ -84,47 +84,73 @@ public sealed class Launcher(AppPaths paths, ILauncherUi ui)
         return LauncherResult.Success;
     });
 
-    /// <summary>После возврата: сейвы записаны, но ещё не отправлены.</summary>
+    /// <summary>После возврата или правки: сейвы записаны, но ещё не отправлены.</summary>
     public bool Unsent { get; private set; }
 
     /// <summary>Делает выбранный вариант текущим. Игру не запускает.</summary>
-    public LauncherResult Restore(HistoryItem item) => Guarded("Возврат к сейвам", exclusive: true, (config, error) =>
+    public LauncherResult Restore(HistoryItem item) => ChangeSaves("Возврат к сейвам", CopyReason.Restore, (config, repository, copies, offline) =>
     {
-        if (config is null) throw error!;
-        if (Locate(config).Files.HasManifest)
-            throw new LauncherException("Есть незавершённая игра. Сначала заверши её или восстанови на главной.");
-        PathGuard.Check(config, paths).ThrowIfInvalid();
-        var repository = OpenRepository(config);
-        var copies = new SaveCopies(config.Backups, log);
-        ui.Progress(LauncherStep.Copy);
-        copies.Make(repository.Saves, CopyReason.Restore);
-
-        var before = repository.CurrentTree;
-        var offline = repository.Sync(beforeGame: false) == SyncResult.Offline;
-        if (repository.CurrentTree != before)
-            throw new LauncherException("На сервере были другие сейвы, теперь они загружены. Посмотри обновлённую историю и выбери ещё раз.");
-
         ui.Progress(LauncherStep.Restore);
-        if (item.Kind == HistoryKind.Copy)
+        if (item.Kind != HistoryKind.Copy)
+            return repository.Restore(item.Kind == HistoryKind.Variant ? SaveRepository.VariantRef(config.Remote, item.Id) : item.Id, offline);
+        return InTemporaryFolder(saves =>
         {
-            var folder = Path.Combine(paths.DataRoot, "restore-" + Guid.NewGuid().ToString("N")[..8]);
-            var saves = Path.Combine(folder, "remote");
-            try
-            {
-                copies.Extract(copies.Find(item.Id), saves);
-                Unsent = !repository.RestoreFolder(saves, offline);
-            }
-            finally { FileTree.Delete(folder); }
-        }
-        else
-        {
-            Unsent = !repository.Restore(item.Kind == HistoryKind.Variant
-                ? SaveRepository.VariantRef(config.Remote, item.Id)
-                : item.Id, offline);
-        }
-        if (config.Copies) copies.Trim(config.CopyCount, config.CopyDays);
-        return LauncherResult.Success;
+            copies.Extract(copies.Find(item.Id), saves);
+            return repository.RestoreFolder(saves, offline);
+        });
     });
+
+    /// <summary>Меняет деньги, ранг и опыт в текущих сейвах. Игру не запускает.</summary>
+    /// <param name="shown">Значения, которые видел игрок. Если они уже другие, ничего не меняется.</param>
+    /// <param name="wanted">Новые значения.</param>
+    public LauncherResult Edit(SaveProgress shown, SaveProgress wanted) => ChangeSaves("Изменение денег и опыта", CopyReason.Edit, (_, repository, _, offline) =>
+    {
+        ui.Progress(LauncherStep.Edit);
+        log.Info($"Было: {shown}. Станет: {wanted}.");
+        return InTemporaryFolder(saves =>
+        {
+            new FileTree(log).Mirror(repository.Saves, saves);
+            SaveEditor.Edit(saves, shown, wanted);
+            return repository.RestoreFolder(saves, offline, edited: true);
+        });
+    });
+
+    /// <summary>Общие правила замены текущих сейвов вне игры: копия, сверка с сервером и новый снимок поверх истории.</summary>
+    /// <param name="mode">Название для журнала.</param>
+    /// <param name="reason">Почему делается копия.</param>
+    /// <param name="change">Возвращает true, если новый снимок уже на сервере.</param>
+    LauncherResult ChangeSaves(string mode, CopyReason reason, Func<LauncherConfig, SaveRepository, SaveCopies, bool, bool> change) =>
+        Guarded(mode, exclusive: true, (config, error) =>
+        {
+            if (config is null) throw error!;
+            if (Locate(config).Files.HasManifest)
+                throw new LauncherException("Есть незавершённая игра. Сначала заверши её или восстанови на главной.");
+            if (reason == CopyReason.Edit) RequireGameStopped(config);
+            PathGuard.Check(config, paths).ThrowIfInvalid();
+            var repository = OpenRepository(config);
+            var copies = new SaveCopies(config.Backups, log);
+            ui.Progress(LauncherStep.Copy);
+            // Возврат ведёт к уже игравшему сейву, а правка — к новому, поэтому без копии она не делается.
+            if (!copies.Make(repository.Saves, reason) && reason == CopyReason.Edit)
+                throw new LauncherException("Не удалось сделать копию сейвов, поэтому ничего не изменено. Причина в журнале.");
+
+            var before = repository.CurrentTree;
+            var offline = repository.Sync(beforeGame: false) == SyncResult.Offline;
+            if (repository.CurrentTree != before)
+                throw new LauncherException("На сервере были другие сейвы, теперь они загружены. Посмотри обновлённую историю и повтори.");
+
+            Unsent = !change(config, repository, copies, offline);
+            if (config.Copies) copies.Trim(config.CopyCount, config.CopyDays);
+            return LauncherResult.Success;
+        });
+
+    /// <summary>Даёт папку remote для подготовки сейвов и потом убирает её.</summary>
+    bool InTemporaryFolder(Func<string, bool> action)
+    {
+        var folder = Path.Combine(paths.DataRoot, "restore-" + Guid.NewGuid().ToString("N")[..8]);
+        try { return action(Path.Combine(folder, "remote")); }
+        finally { FileTree.Delete(folder); }
+    }
 
     LauncherResult Guarded(string mode, bool exclusive, Func<LauncherConfig?, LauncherException?, LauncherResult> action)
     {

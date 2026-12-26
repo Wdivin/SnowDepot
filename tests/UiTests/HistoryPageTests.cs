@@ -50,6 +50,73 @@ public sealed partial class WindowTests
         await UiThread.Shot(screen.Window, "history-restored");
     });
 
+    [Fact]
+    public Task Money_and_experience_are_changed_from_history() => UiThread.Run(async () =>
+    {
+        using var box = new Sandbox();
+        AddRealSave(box);
+        box.Run("play");
+        using var screen = new Screen(box, "Отмена", "Изменить", "Изменить", "Понятно");
+        await OpenHistory(screen, "Снимки", 1);
+        await screen.Until(() => screen.FindButton("Изменить деньги и опыт…") is { IsEnabled: true }, "подробности");
+        await UiThread.Shot(screen.Window, "history-edit");
+
+        // Без изменений кнопка выключена, а закрытый диалог ничего не меняет.
+        await screen.Click("Изменить деньги и опыт…");
+        Assert.False(screen.Dialogs[0].Choices[0].IsEnabled);
+        Assert.Contains("Вашингтон, Бухта Солес", screen.Dialogs[0].Message);
+
+        screen.Opening = dialog =>
+        {
+            var editor = Find<ProgressEditor>(dialog);
+            var boxes = Descendants<TextBox>(editor).ToArray();
+            var rank = Descendants<ComboBox>(editor).Single();
+            rank.SelectedItem = 10;
+            Assert.Equal("11800", boxes[1].Text);
+            boxes[1].Text = "13 700";
+            Assert.Equal(11, rank.SelectedItem);
+            boxes[0].Text = "много";
+            Assert.False(dialog.Choices[0].IsEnabled);
+            boxes[0].Text = "-5";
+            Assert.False(dialog.Choices[0].IsEnabled);
+            boxes[0].Text = "250 000";
+            Assert.True(dialog.Choices[0].IsEnabled);
+        };
+        await screen.Click("Изменить деньги и опыт…");
+        await screen.Until(() => screen.Shows("Деньги и опыт изменены, сейвы отправлены"), "правка");
+        await ShotDialog(screen.Dialogs[1], "dialog-edit");
+        await screen.Until(() => screen.Shows("изменены вручную") && screen.Shows($"Ранг 11, {250_000:N0} $"), "новый снимок");
+        Assert.Contains("\"money\":250000,\"rank\":11,\"experience\":13700", Sandbox.Git(box.Server, "show", "main:remote/CompleteSave.cfg"));
+        await UiThread.Shot(screen.Window, "history-edited");
+
+        // Возврат к прежнему рангу возвращает и прежний опыт. Отказ объясняется.
+        AddRealSave(box, "level_ru_08_02", 30);
+        screen.Opening = dialog =>
+        {
+            var editor = Find<ProgressEditor>(dialog);
+            var rank = Descendants<ComboBox>(editor).Single();
+            rank.SelectedItem = 5;
+            rank.SelectedItem = 11;
+            Assert.Equal("13700", Descendants<TextBox>(editor).ElementAt(1).Text);
+            Assert.False(dialog.Choices[0].IsEnabled);
+            Descendants<TextBox>(editor).First().Text = "1";
+        };
+        await screen.Until(() => screen.FindButton("Изменить деньги и опыт…") is { IsEnabled: true }, "подробности");
+        await screen.Click("Изменить деньги и опыт…");
+        await screen.Until(() => screen.Dialogs.Count == 4, "отказ");
+        Assert.Contains("На сервере были другие сейвы", screen.Dialogs[3].Message);
+
+        static T Find<T>(DependencyObject parent) => Descendants<T>(parent).First();
+        static IEnumerable<T> Descendants<T>(DependencyObject parent)
+        {
+            foreach (var child in LogicalTreeHelper.GetChildren(parent).OfType<DependencyObject>())
+            {
+                if (child is T found) yield return found;
+                foreach (var deeper in Descendants<T>(child)) yield return deeper;
+            }
+        }
+    });
+
     /// <summary>Те же страницы с вымышленными данными: снимки для README.</summary>
     [Fact]
     public Task Pictures_for_the_readme() => UiThread.Run(async () =>

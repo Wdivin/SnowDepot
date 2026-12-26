@@ -17,6 +17,9 @@ sealed partial class SaveRepository
     /// <summary>Пометка снимка, сделанного возвратом к прежним сейвам.</summary>
     const string RestoreSuffix = "[restore]";
 
+    /// <summary>Пометка снимка, в котором деньги и опыт изменил сам игрок.</summary>
+    const string EditSuffix = "[edit]";
+
     readonly LauncherConfig config;
     readonly LogWriter log;
     readonly ILauncherUi ui;
@@ -275,7 +278,9 @@ sealed partial class SaveRepository
     {
         var computer = CommitLabels().Match(message);
         var origin = computer.Success ? computer.Groups[1].Value : message;
-        return message.EndsWith(RestoreSuffix, StringComparison.Ordinal) ? origin + ", возврат к прежним сейвам" : origin;
+        return message.EndsWith(RestoreSuffix, StringComparison.Ordinal) ? origin + ", возврат к прежним сейвам"
+            : message.EndsWith(EditSuffix, StringComparison.Ordinal) ? origin + ", деньги и опыт изменены вручную"
+            : origin;
     }
 
     public static string VariantRef(string remote, string name) => $"refs/remotes/{remote}/{name}";
@@ -317,25 +322,25 @@ sealed partial class SaveRepository
     /// а другой компьютер получит возврат как обычные новые сейвы.
     /// </summary>
     /// <returns>true, если снимок уже на сервере.</returns>
-    public bool Restore(string commit, bool offline) => RestoreTree(Tree(commit), offline);
+    public bool Restore(string commit, bool offline) => Replace(Tree(commit), offline, RestoreSuffix);
 
     /// <summary>То же для папки с сейвами. Рабочие файлы не меняются, пока снимок не готов целиком.</summary>
-    public bool RestoreFolder(string saves, bool offline)
+    public bool RestoreFolder(string saves, bool offline, bool edited = false)
     {
         var root = Path.GetDirectoryName(saves)!;
         var temporary = new Dictionary<string, string> { ["GIT_INDEX_FILE"] = Path.Combine(root, "index"), ["GIT_WORK_TREE"] = root };
         git.RunWith(temporary, "read-tree", "HEAD");
         git.RunWith(temporary, "add", "-A", "-f", "--", Path.GetFileName(saves));
-        return RestoreTree(git.RunWith(temporary, "write-tree"), offline);
+        return Replace(git.RunWith(temporary, "write-tree"), offline, edited ? EditSuffix : RestoreSuffix);
     }
 
-    bool RestoreTree(string tree, bool offline)
+    bool Replace(string tree, bool offline, string suffix)
     {
         if (git.Run("ls-tree", "--name-only", tree, "remote/").Length == 0) throw new LauncherException("В этом варианте нет сейвов.");
         if (tree == Tree("HEAD")) throw new LauncherException("Эти сейвы и так текущие.");
-        var commit = git.Run("commit-tree", tree, "-p", "HEAD", "-m", CommitMessage(RestoreSuffix));
+        var commit = git.Run("commit-tree", tree, "-p", "HEAD", "-m", CommitMessage(suffix));
         ResetTo(commit);
-        log.Ok("Выбранные сейвы возвращены.");
+        log.Ok(suffix == EditSuffix ? "Деньги и опыт изменены." : "Выбранные сейвы возвращены.");
         if (!offline)
         {
             ui.Progress(LauncherStep.Upload);

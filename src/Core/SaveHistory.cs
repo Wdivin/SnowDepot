@@ -28,6 +28,7 @@ public sealed class SaveHistory(AppPaths paths, LauncherConfig config)
         .. new SaveCopies(config.Backups, log).List().Select(x => new HistoryItem(HistoryKind.Copy, x.File, $"{x.Made:dd.MM.yyyy HH:mm}", x.Reason switch
         {
             CopyReason.Restore => "Перед возвратом",
+            CopyReason.Edit => "Перед изменением денег и опыта",
             CopyReason.Replaced => "Сыграно до сбоя, на сервере были новее",
             _ => "Перед игрой",
         }, false)),

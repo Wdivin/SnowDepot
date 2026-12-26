@@ -51,7 +51,8 @@ sealed partial class SaveRepository
             .Where(LauncherConfig.IsProfileBranch).Select(x => x[LauncherConfig.ProfilePrefix.Length..]),
     ];
 
-    bool HasMain() => git.TryRun("rev-parse", "--verify", "--quiet", "refs/heads/" + config.MainBranch) is not null;
+    /// <summary>Первый профиль на этом компьютере ещё в main.</summary>
+    public bool HasMain() => git.TryRun("rev-parse", "--verify", "--quiet", "refs/heads/" + config.MainBranch) is not null;
 
     /// <summary>Приводит рабочие файлы к профилю из настроек. Чужую ветку не трогает: о ней сообщит проверка.</summary>
     public void SelectProfile()

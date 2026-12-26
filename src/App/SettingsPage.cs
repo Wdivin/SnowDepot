@@ -22,6 +22,7 @@ sealed class SettingsPage : UserControl
     readonly List<(TextBox Box, string Default)> folders = [];
     readonly List<Control> idleOnly = [];
     readonly TextBlock updateText = AppDialog.Styled("Secondary", "");
+    readonly StackPanel separate = new();
     readonly TextBlock address = AppDialog.Styled("Secondary", "");
     TabItem current = null!;
     TextBox gameExe = null!;
@@ -135,8 +136,11 @@ sealed class SettingsPage : UserControl
         card.Children.Add(address);
         card.Children.Add(FormParts.Row(Idle(FormParts.Command("Загрузить с сервера…", () => AppHost.Start(Clone()))),
             Idle(FormParts.Command("Скопировать из папки…", () => AppHost.Start(CopyRepository())))));
-        Text(card, "Ветка", "Первого профиля, у остальных свои", x => x.Git.Branch, (x, v) => x.Git.Branch = v ?? "");
-        Text(card, "Имя сервера в Git", "Почти всегда origin", x => x.Git.Remote, (x, v) => x.Git.Remote = v ?? "");
+        separate.Children.Add(AppDialog.Styled("Secondary", "Первый профиль лежит в ветке main. Его можно перенести в свою, как у остальных."));
+        separate.Children.Add(FormParts.Row(Idle(FormParts.Command("Перенести из main…", () => AppHost.Start(Separate())))));
+        separate.Margin = new Thickness(0, 12, 0, 0);
+        separate.Visibility = Visibility.Collapsed;
+        card.Children.Add(separate);
 
         card = FormParts.Card(tab, "Подпись сейвов");
         Text(card, "Название этого компьютера", $"Пусто — {Environment.MachineName}", x => x.Git.ComputerName, (x, v) => x.Git.ComputerName = v);
@@ -234,16 +238,27 @@ sealed class SettingsPage : UserControl
         AppHost.Start(ShowAddress(settings));
     }
 
+    async Task Separate()
+    {
+        if (!Leave() || await SeparateDialog.Run(host) is not true) return;
+        await ShowAddress(host.LoadSettings());
+    }
+
     async Task ShowAddress(Settings settings)
     {
+        var inMain = false;
         string? value = null;
         try
         {
             var config = LauncherConfig.Resolve(settings, host.Paths);
             if (AppHost.HasRepository(config.Repository))
+            {
                 value = await Task.Run(new Overview(OverviewState.Ready, null, null, config).ReadServerAddress);
+                inMain = (await Task.Run(() => Overview.Read(host.Paths))).InMain;
+            }
         }
         catch (LauncherException) { /* Ошибку покажет сохранение. */ }
+        separate.Visibility = inMain ? Visibility.Visible : Visibility.Collapsed;
         address.Text = value is null ? "Личный репозиторий ещё не загружен." : $"Адрес: {value}";
     }
 
@@ -343,17 +358,23 @@ sealed class SettingsPage : UserControl
                 "Вставь адрес репозитория с сейвами. Если нужен вход, Git откроет своё окно.", box, "Загрузить", "Отмена") != 0) return;
         var target = box.Text;
         await Attempt("Репозиторий не загружен", config =>
-            host.Run(() => { new RepositorySetup(host.Paths, host.Ui).Clone(target, config); return true; }));
+            host.Run(() => new RepositorySetup(host.Paths, host.Ui).Clone(target, config)), (settings, branch) => settings.Git.Branch = branch);
     }
 
     /// <summary>Действие с репозиторием по значениям с экрана. После успеха они же и сохраняются.</summary>
-    async Task Attempt(string failure, Func<LauncherConfig, Task> action)
+    Task Attempt(string failure, Func<LauncherConfig, Task> action) => Attempt(failure, async config =>
+    {
+        await action(config);
+        return true;
+    }, (_, _) => { });
+
+    async Task Attempt<T>(string failure, Func<LauncherConfig, Task<T>> action, Action<Settings, T> store)
     {
         try
         {
             var settings = Collect();
             var config = Validate(settings);
-            await action(config);
+            store(settings, await action(config));
             host.SaveSettings(settings);
             Load(settings);
         }

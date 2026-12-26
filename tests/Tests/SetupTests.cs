@@ -137,12 +137,52 @@ public sealed class SetupTests
         File.WriteAllBytes(Path.Combine(box.Shared, "save.cfg"), "5\r\n\n"u8.ToArray());
         new RepositorySetup(box.Paths, new SilentUi()).Create(server, target);
 
-        Assert.Equal(Sandbox.Git(server, "rev-parse", "main"), Sandbox.Git(target.Repository, "rev-parse", "HEAD"));
+        // Сейвы сразу в своей ветке, в main только описание.
+        var branch = Sandbox.Git(target.Repository, "branch", "--show-current");
+        Assert.True(LauncherConfig.IsProfileBranch(branch));
+        Assert.Equal(Sandbox.Git(server, "rev-parse", branch), Sandbox.Git(target.Repository, "rev-parse", "HEAD"));
+        Assert.Equal("README.md", Sandbox.Git(server, "ls-tree", "-r", "--name-only", "main"));
         Assert.Equal("5\r\n\n"u8.ToArray(), File.ReadAllBytes(Path.Combine(target.Repository, "remote", "save.cfg")));
         Assert.Equal("original", File.ReadAllText(box.OtherUserFile));
         box.SaveSettings();
         box.Run("play");
-        Assert.Equal("6", Sandbox.Git(server, "show", "main:remote/save.cfg"));
+        Assert.Equal("6", Sandbox.Git(server, "show", branch + ":remote/save.cfg"));
+        Assert.True(Overview.Read(box.Paths) is { Profile: "Основной", Profiles: 1, InMain: false });
+
+        // Другой компьютер загружает профиль, а не описание.
+        var second = Config(box, "second");
+        Assert.Equal("main", new RepositorySetup(box.Paths, new SilentUi()).Clone(server, second));
+        Assert.Equal((branch, "6"), (Sandbox.Git(second.Repository, "branch", "--show-current"), File.ReadAllText(Path.Combine(second.Repository, "remote", "save.cfg"))));
+    }
+
+    [Fact]
+    public void Main_branch_may_have_another_name()
+    {
+        using var box = new Sandbox();
+        Sandbox.Git(box.Server, "branch", "-m", "main", "master");
+        var target = Config(box, "cloned");
+        box.Settings.Git.Branch = new RepositorySetup(box.Paths, new SilentUi()).Clone(box.Server, target);
+        Assert.Equal("master", box.Settings.Git.Branch);
+        box.SaveSettings();
+        box.Run("play");
+        Assert.Equal("1", Sandbox.Git(box.Server, "show", "master:remote/save.cfg"));
+    }
+
+    [Fact]
+    public void Repository_without_saves_is_not_loaded()
+    {
+        using var box = new Sandbox();
+        var target = Fresh(box, out var server);
+        var setup = new RepositorySetup(box.Paths, new SilentUi());
+        Assert.Contains("пустой", Assert.Throws<LauncherException>(() => setup.Clone(server, target)).Message);
+        var other = Path.Combine(box.Root, "other");
+        Sandbox.Git(box.Root, "clone", "--quiet", server, other);
+        File.WriteAllText(Path.Combine(other, "README.md"), "x");
+        Sandbox.Git(other, "add", "-A");
+        Sandbox.Git(other, "-c", "user.name=T", "-c", "user.email=t@example.invalid", "commit", "-qm", "x");
+        Sandbox.Git(other, "push", "-q", "origin", "HEAD:main");
+        Assert.Contains("нет сейвов", Assert.Throws<LauncherException>(() => setup.Clone(server, target)).Message);
+        Assert.False(Directory.Exists(target.Repository));
     }
 
     [Fact]

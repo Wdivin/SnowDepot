@@ -120,8 +120,8 @@ public sealed class InterruptedPlayTests : IDisposable
         using (var launcher = box.StartInBackground("play"))
         {
             Sandbox.WaitFor(() => File.Exists(Path.Combine(box.Shared, "added.cfg")), "запуск игры");
-            Sandbox.WaitFor(() => ReadManifest().Contains("\"GameRunning\""), "стадия GameRunning");
-            Assert.Contains("\"SchemaVersion\": 2", ReadManifest());
+            Sandbox.WaitFor(() => box.ReadManifest().Contains("\"GameRunning\""), "стадия GameRunning");
+            Assert.Contains("\"SchemaVersion\": 2", box.ReadManifest());
             launcher.Kill();
             launcher.WaitForExit();
         }
@@ -136,12 +136,6 @@ public sealed class InterruptedPlayTests : IDisposable
         box.Run("recover");
         box.AssertClean();
         Assert.Equal("1", box.ServerSave);
-    }
-
-    string ReadManifest()
-    {
-        try { return File.Exists(box.Manifest) ? File.ReadAllText(box.Manifest) : ""; }
-        catch (IOException) { return ""; }
     }
 
 }

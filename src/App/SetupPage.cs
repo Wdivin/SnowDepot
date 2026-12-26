@@ -212,18 +212,16 @@ sealed class SetupPage : UserControl
         card.Children.Add(load);
         card.Children.Add(create);
         var address = FormParts.Field(card, "Адрес репозитория", "Например, https://github.com/имя/saves.git", new TextBox());
-        var branch = FormParts.Field(card, "Ветка", null, new TextBox { Text = settings.Git.Branch });
         Buttons(FormParts.Command("Далее", () => AppHost.Start(Attempt(async () =>
         {
-            settings.Git.Branch = branch.Text;
             var target = LauncherConfig.Resolve(settings, host.Paths);
             var (url, fresh) = (address.Text, create.IsChecked == true);
-            await host.Run(() =>
+            settings.Git.Branch = await host.Run(() =>
             {
                 var setup = new RepositorySetup(host.Paths, host.Ui);
-                if (fresh) setup.Create(url, target);
-                else setup.Clone(url, target);
-                return true;
+                if (!fresh) return setup.Clone(url, target);
+                setup.Create(url, target);
+                return target.MainBranch;
             });
             Finish();
         })), accent: true), FormParts.Command("Создать репозиторий на GitHub", () => host.OpenUrl("https://github.com/new")));

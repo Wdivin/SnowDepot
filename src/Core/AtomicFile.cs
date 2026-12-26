@@ -16,11 +16,25 @@ static class AtomicFile
                 stream.Write(new UTF8Encoding(false).GetBytes(text));
                 stream.Flush(flushToDisk: true);
             }
-            NativeMethods.ReplaceFile(temporary, path);
+            Replace(temporary, path);
         }
         finally
         {
             File.Delete(temporary);
+        }
+    }
+
+    /// <summary>Файл мог на мгновение открыть антивирус или другая программа. Из-за этого игра не должна останавливаться.</summary>
+    static void Replace(string temporary, string path)
+    {
+        for (var attempt = 1; ; attempt++)
+        {
+            try
+            {
+                NativeMethods.ReplaceFile(temporary, path);
+                return;
+            }
+            catch (IOException) when (attempt < 20) { Thread.Sleep(50); }
         }
     }
 }

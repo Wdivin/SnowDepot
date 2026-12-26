@@ -365,7 +365,7 @@ public sealed class ProfileSessionTests : ProfileBase
         File.WriteAllText(box.HoldFile, "");
         using (var play = box.StartInBackground("play"))
         {
-            Sandbox.WaitFor(() => File.Exists(box.Manifest) && File.ReadAllText(box.Manifest).Contains("GameRunning"), "игра");
+            Sandbox.WaitFor(() => box.ReadManifest().Contains("GameRunning"), "игра");
             play.Kill();
         }
         pc.Do(x => x.SelectProfile("main"), expected: false);

@@ -42,7 +42,7 @@ public sealed partial class WindowTests
         await OpenProfiles(screen);
         Assert.False(screen.FindButton("Выбрать")!.IsEnabled);
         Assert.False(screen.FindButton("Удалить…")!.IsEnabled);
-        Assert.True(screen.Shows("Первый профиль удалить нельзя"));
+        Assert.True(screen.Shows("Этот профиль лежит в ветке main"));
 
         screen.Opening = dialog =>
         {

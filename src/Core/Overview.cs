@@ -19,6 +19,9 @@ public sealed record Overview(OverviewState State, string? Message, SnapshotInfo
     /// <summary>Выбранный профиль, а после сбоя — тот, в котором играли.</summary>
     public string Profile { get; init; } = ProfileNames.MainName;
 
+    /// <summary>Первый профиль ещё лежит в ветке main, его можно перенести в свою.</summary>
+    public bool InMain { get; init; }
+
     /// <summary>Сколько профилей известно на этом компьютере.</summary>
     public int Profiles { get; init; } = 1;
 
@@ -59,7 +62,12 @@ public sealed record Overview(OverviewState State, string? Message, SnapshotInfo
                 return new(OverviewState.Problem, $"Нет личного репозитория: {config.Repository}", null, config);
             var repository = new SaveRepository(config, log, new SilentUi());
             var names = ProfileNames.Known(paths, repository.ServerAddress());
-            return new(OverviewState.Ready, null, repository.Describe("HEAD"), config) { Profile = names.Of(config.ProfileId), Profiles = names.Count };
+            return new(OverviewState.Ready, null, repository.Describe("HEAD"), config) 
+            {
+                Profile = names.Of(config.ProfileId),
+                Profiles = names.Count,
+                InMain = names.First is null && repository.HasMain(),
+            };
         }
         catch (Exception ex) when (ex is LauncherException or GitException or IOException or UnauthorizedAccessException)
         {

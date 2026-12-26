@@ -13,7 +13,8 @@ public sealed partial class WindowTests
     static async Task OpenHistory(Screen screen, string tab, int index)
     {
         screen.Host.Go("history");
-        await screen.Until(() => screen.All<TabControl>().Any() && screen.All<TextBlock>().Any(x => x.Text.StartsWith("Текущие")), "список");
+        await screen.Until(() => screen.All<TabControl>().Any() && screen.All<TextBlock>().Any(x => x.Text == "Играется сейчас"), "список");
+        await screen.Until(() => !screen.Shows("Проверяю сервер…"), "ответ сервера");
         SelectVariant(screen, tab, index);
     }
 
@@ -23,7 +24,9 @@ public sealed partial class WindowTests
         tabs.SelectedItem = tabs.Items.Cast<TabItem>().Single(x => ((string)x.Header).StartsWith(tab));
         screen.Window.UpdateLayout();
         screen.All<TabControl>().Single();
-        ((ListBox)((DockPanel)((TabItem)tabs.SelectedItem).Content).Children[1]).SelectedIndex = index;
+        // Заголовки групп вариантами не считаются.
+        var list = (ListBox)((DockPanel)((TabItem)tabs.SelectedItem).Content).Children[1];
+        list.SelectedItem = list.Items.Cast<ListBoxItem>().Where(x => x.Tag is HistoryItem).ElementAt(index);
     }
 
     [Fact]
@@ -36,14 +39,14 @@ public sealed partial class WindowTests
         box.Run("play");
         AddRealSave(box, "level_ru_08_02", 30);
         box.Run("play");
-        using var screen = new Screen(box, "Вернуть");
+        using var screen = new Screen(box, "Выбрать");
         await OpenHistory(screen, "Снимки", 0);
-        Assert.False(screen.FindButton("Вернуть эти сейвы…")!.IsEnabled);
+        Assert.False(screen.FindButton("Играть с этого снимка…")!.IsEnabled);
         SelectVariant(screen, "Снимки", 2);
         await screen.Until(() => screen.Shows("Вашингтон, Бухта Солес") && screen.All<TextBlock>().All(x => x.Text != "…"), "подробности");
         await UiThread.Shot(screen.Window, "history");
-        await screen.Click("Вернуть эти сейвы…");
-        await screen.Until(() => screen.Shows("возвращены и отправлены на сервер"), "возврат");
+        await screen.Click("Играть с этого снимка…");
+        await screen.Until(() => screen.Shows("Следующая игра начнётся с сейвов от"), "возврат");
         await ShotDialog(screen.Dialogs[0], "dialog-restore");
         await screen.Until(() => screen.Shows("возврат к прежним"), "новый снимок");
         Assert.Contains("level_us_16_01", Sandbox.Git(box.Server, "show", "main:remote/CompleteSave.cfg"));
@@ -56,8 +59,8 @@ public sealed partial class WindowTests
         using var box = new Sandbox();
         AddRealSave(box);
         box.Run("play");
-        using var screen = new Screen(box, "Отмена", "Изменить", "Отмена", "Отмена");
-        await OpenHistory(screen, "Снимки", 1);
+        using var screen = new Screen(box, "Отмена", "Изменить", "Отмена");
+        await OpenHistory(screen, "Снимки", 0);
         await screen.Until(() => screen.FindButton("Изменить деньги и опыт…") is { IsEnabled: true }, "подробности");
         await UiThread.Shot(screen.Window, "history-edit");
 
@@ -105,14 +108,14 @@ public sealed partial class WindowTests
         await screen.Click("Изменить деньги и опыт…");
         await screen.Until(() => screen.Dialogs.Count == 3, "диалог");
 
-        // Менять предлагается то, что новее: сейвы с сервера загружаются до вопроса.
+        // Кнопка ничего не загружает: пока не решено, с чего играть, правка закрыта.
         AddRealSave(box, "level_ru_08_02", 30);
+        var head = box.Head;
         await screen.Until(() => screen.FindButton("Изменить деньги и опыт…") is { IsEnabled: true }, "подробности");
-        await screen.Click("Изменить деньги и опыт…");
-        await screen.Until(() => screen.Dialogs.Count == 4, "диалог");
-        Assert.Contains("Белозерские Пашни, Институт", screen.Dialogs[3].Message);
-        Assert.Contains("только что загружены", screen.Dialogs[3].Message);
-        await ShotDialog(screen.Dialogs[3], "dialog-edit-loaded");
+        await screen.Click("Проверить сервер");
+        await screen.Until(() => screen.Shows("Правка закрыта: сначала реши"), "объяснение");
+        Assert.False(screen.FindButton("Изменить деньги и опыт…")!.IsEnabled);
+        Assert.Equal(head, box.Head);
 
         static T Find<T>(DependencyObject parent) => Descendants<T>(parent).First();
         static IEnumerable<T> Descendants<T>(DependencyObject parent)
@@ -130,21 +133,34 @@ public sealed partial class WindowTests
     {
         using var box = new Sandbox();
         AddRealSave(box);
-        using var screen = new Screen(box);
-        await screen.Until(() => screen.Shows("более новые сейвы"), "новые сейвы на сервере");
+        using var screen = new Screen(box, "Отмена", "Загрузить", "Загрузить");
+        await screen.Until(() => screen.Shows("На сервере 1 новый снимок"), "новые сейвы на сервере");
         await UiThread.Shot(screen.Window, "server-newer");
-        await screen.Click("Загрузить");
+        // Отказ ничего не меняет.
+        var head = box.Head;
+        await screen.Click("Загрузить…");
+        await screen.Until(() => screen.Dialogs.Count == 1, "вопрос");
+        await ShotDialog(screen.Dialogs[0], "dialog-load");
+        Assert.Equal(head, box.Head);
+        await screen.Click("Загрузить…");
         await screen.Until(() => screen.Shows("На сервере те же сейвы") && screen.Shows("Вашингтон, Бухта Солес"), "загрузка");
-        Assert.Null(screen.FindButton("Загрузить"));
+        Assert.Null(screen.FindButton("Загрузить…"));
         await UiThread.Shot(screen.Window, "server-same");
 
+        AddRealSave(box, "level_us_02_01", 28);
         AddRealSave(box, "level_ru_08_02", 30);
+        head = box.Head;
         await OpenHistory(screen, "Снимки", 0);
-        await screen.Until(() => screen.FindButton("Загрузить") is not null, "новые сейвы на сервере");
+        await screen.Until(() => screen.Shows("Белозерские Пашни, Институт") && screen.Shows("Аляска, Северный порт"), "снимки сервера");
+        Assert.True(screen.Shows("Новые на сервере (2)"));
+        Assert.Equal(2, screen.All<TextBlock>().Count(x => x.Text == "Только на сервере"));
+        Assert.True(screen.FindButton("Играть с этого снимка…")!.IsEnabled);
+        Assert.False(screen.FindButton("Изменить деньги и опыт…")!.IsEnabled);
+        Assert.Equal(head, box.Head);
         await UiThread.Shot(screen.Window, "history-newer");
-        await screen.Click("Загрузить");
-        await screen.Until(() => screen.Shows("Загружены более новые") && screen.Shows("Белозерские Пашни, Институт"), "загрузка");
-        await screen.Until(() => screen.Shows("На сервере те же сейвы"), "состояние");
+        await screen.Click("Загрузить…");
+        await screen.Until(() => screen.Shows("Сейвы с сервера загружены") && screen.Shows("На сервере те же сейвы"), "загрузка");
+        await screen.Until(() => screen.Shows("На этом компьютере и на сервере (4)"), "список");
 
         box.Disconnect();
         await screen.Click("Проверить сервер");
@@ -152,13 +168,73 @@ public sealed partial class WindowTests
         File.WriteAllText(box.RepoSave, "5");
         Sandbox.Git(box.Repo, "commit", "--quiet", "-am", "офлайн");
         box.Connect();
-        await screen.Click("Проверить сервер");
-        await screen.Until(() => screen.Shows("ещё не отправлены"), "неотправленные");
+        screen.Host.Go("home");
+        await OpenHistory(screen, "Снимки", 0);
+        await screen.Until(() => screen.Shows("Ещё не отправлен 1 снимок") && screen.Shows("Не отправлены (1)"), "неотправленные");
+        Assert.False(screen.FindButton("Изменить деньги и опыт…")!.IsEnabled);
         await UiThread.Shot(screen.Window, "history-unsent");
         await screen.Click("Отправить");
         await screen.Until(() => screen.Shows("Сейвы отправлены на сервер.") && screen.Shows("На сервере те же сейвы"), "отправка");
         Assert.Equal("5", box.ServerSave);
         await UiThread.Shot(screen.Window, "history-sent");
+    });
+
+    [Fact]
+    public Task Snapshot_is_chosen_without_loading_the_newer_ones() => UiThread.Run(async () =>
+    {
+        using var box = new Sandbox();
+        box.Settings.History.Compact = false;
+        box.SaveSettings();
+        AddRealSave(box);
+        box.Run("play");
+        AddRealSave(box, "level_us_02_01", 28);
+        AddRealSave(box, "level_ru_08_02", 30);
+        using var screen = new Screen(box, "Отмена", "Выбрать", "Изменить", "Оставить с сервера");
+        // Второй снимок сервера: не последний и не здешний.
+        await OpenHistory(screen, "Снимки", 1);
+        await screen.Until(() => screen.Shows("Аляска, Северный порт"), "подробности");
+        var head = box.Head;
+        await screen.Click("Играть с этого снимка…");
+        await screen.Until(() => screen.Dialogs.Count == 1, "вопрос");
+        Assert.Contains("останутся в истории", screen.Dialogs[0].Message);
+        await ShotDialog(screen.Dialogs[0], "dialog-choose");
+        Assert.Equal(head, box.Head);
+        await screen.Click("Играть с этого снимка…");
+        await screen.Until(() => screen.Shows("На сервере они тоже последние") && screen.Shows("На сервере те же сейвы"), "выбор");
+        Assert.Contains("\"rank\":28", Sandbox.Git(box.Server, "show", "main:remote/CompleteSave.cfg"));
+
+        // Без связи правка разрешена, но с предупреждением.
+        box.Disconnect();
+        await screen.Click("Проверить сервер");
+        await screen.Until(() => screen.Shows("более новые сейвы могут быть на сервере"), "нет связи");
+        await screen.Until(() => screen.FindButton("Изменить деньги и опыт…") is { IsEnabled: true }, "подробности");
+        await UiThread.Shot(screen.Window, "history-offline");
+        screen.Opening = dialog => Descend(dialog).OfType<TextBox>().First().Text = "777";
+        await screen.Click("Изменить деньги и опыт…");
+        await screen.Until(() => screen.Shows("Деньги и опыт изменены. Сейвы отправятся"), "правка");
+        Assert.Contains("позже придётся выбрать", screen.Dialogs[2].Message);
+        await ShotDialog(screen.Dialogs[2], "dialog-edit-offline");
+        box.Connect();
+
+        // Тем временем на другом компьютере тоже играли.
+        AddRealSave(box, "level_us_16_01", 29);
+        await screen.Click("Проверить сервер");
+        await screen.Until(() => screen.Shows("Здесь и на сервере разные сейвы") && screen.Shows("Не отправлены (1)") && screen.Shows("Новые на сервере (1)"), "расхождение");
+        Assert.False(screen.FindButton("Изменить деньги и опыт…")!.IsEnabled);
+        await screen.Until(() => screen.All<TextBlock>().All(x => x.Text != "…"), "подробности");
+        await UiThread.Shot(screen.Window, "history-diverged");
+        await screen.Click("Выбрать…");
+        await screen.Until(() => screen.Shows("Отложенные (1)") && screen.Shows("На сервере те же сейвы"), "выбор варианта");
+        Assert.Contains("\"rank\":29", Sandbox.Git(box.Repo, "show", "HEAD:remote/CompleteSave.cfg"));
+
+        static IEnumerable<DependencyObject> Descend(DependencyObject parent)
+        {
+            foreach (var child in LogicalTreeHelper.GetChildren(parent).OfType<DependencyObject>())
+            {
+                yield return child;
+                foreach (var deeper in Descend(child)) yield return deeper;
+            }
+        }
     });
 
     /// <summary>Те же страницы с вымышленными данными: снимки для README.</summary>
@@ -224,7 +300,7 @@ public sealed partial class WindowTests
         box.SaveSettings();
         screen.Host.Go("history");
         await screen.Until(() => screen.Shows("История появится"), "пояснение");
-        Assert.False(screen.FindButton("Вернуть эти сейвы…")!.IsEnabled);
+        Assert.False(screen.FindButton("Играть с этого снимка…")!.IsEnabled);
     });
 
     /// <summary>Выпуск, который отдаёт половину файла и ждёт разрешения продолжить.</summary>

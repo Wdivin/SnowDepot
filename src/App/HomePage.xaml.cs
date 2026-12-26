@@ -14,7 +14,7 @@ public sealed partial class HomePage : UserControl
     {
         this.host = host;
         InitializeComponent();
-        server = new ServerBar(() => AppHost.Start(Execute(x => x.Sync())), () => AppHost.Start(Refresh()));
+        server = new ServerBar(host, expected => AppHost.Start(Execute(x => x.Sync(expected))), () => AppHost.Start(Refresh()));
         ServerPlace.Child = server;
         host.Ui.Progressed += ShowStep;
         host.BusyChanged += ShowBusy;

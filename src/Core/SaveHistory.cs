@@ -17,7 +17,7 @@ public enum HistoryKind
 /// <param name="Current">Совпадает с тем, что загрузится в игру.</param>
 public sealed record HistoryItem(HistoryKind Kind, string Id, string Date, string Origin, bool Current);
 
-/// <summary>Все варианты сейвов, к которым можно вернуться. Читает только этот компьютер, без сети.</summary>
+/// <summary>Все варианты сейвов, к которым можно вернуться. Список читается с этого компьютера, без сети.</summary>
 public sealed class SaveHistory(AppPaths paths, LauncherConfig config)
 {
     readonly LogWriter log = new(new SilentUi());
@@ -41,6 +41,14 @@ public sealed class SaveHistory(AppPaths paths, LauncherConfig config)
         : new SaveRepository(config, log, new SilentUi()).ReadSummary(item.Kind == HistoryKind.Variant
             ? SaveRepository.VariantRef(config.Remote, item.Id)
             : item.Id);
+
+    /// <summary>То же для снимков, которых здесь ещё нет. Обращается к серверу.</summary>
+    public SaveSummary? ReadServerSummary(HistoryItem item) => Catalog().ReadSummary(item.Id);
+
+    /// <summary>Загружает подробности снимков сервера одним запросом, чтобы не ждать каждый отдельно.</summary>
+    public void PrepareServerSummaries(IEnumerable<HistoryItem> items) => Catalog().Prepare(items.Select(x => x.Id));
+
+    ServerCatalog Catalog() => new(paths, config, new SaveRepository(config, log, new SilentUi()).ServerAddress(), log);
 
     /// <summary>Удаляет копию или отложенный вариант. Снимки удаляет только сжатие истории.</summary>
     public void Delete(HistoryItem item)

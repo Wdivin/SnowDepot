@@ -25,9 +25,9 @@ sealed class WindowUi(Dispatcher dispatcher, Func<Window?> owner) : ILauncherUi
         Pair(("На сервере", server), ("Здесь", local)), "Заменить и играть", "Отмена") == 0;
 
     public ConflictChoice AskConflict(SnapshotInfo server, SnapshotInfo offline) => Ask("Какие сейвы оставить?",
-        "Ты играл без интернета, а на сервере за это время появились другие сейвы. " +
-        "Второй вариант не пропадёт: он сохранится в резервной ветке.",
-        Pair(("На сервере", server), ("Офлайн, этот компьютер", offline)), "Оставить с сервера", "Оставить офлайн") switch
+        "Здесь есть неотправленные сейвы, а на сервере за это время появились другие. " +
+        "Второй вариант не пропадёт: он останется в «Отложенных».",
+        Pair(("На сервере", server), ("Этот компьютер", offline)), "Оставить с сервера", "Оставить офлайн") switch
     {
         0 => ConflictChoice.Server,
         1 => ConflictChoice.Offline,

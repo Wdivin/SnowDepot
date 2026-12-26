@@ -95,17 +95,190 @@ public sealed class HistoryTests
     }
 
     [Fact]
-    public void Newer_server_saves_stop_the_restore()
+    public void Chosen_snapshot_goes_on_top_of_newer_server_saves()
     {
         using var box = Played();
-        var first = Read(box, HistoryKind.Snapshot)[2];
+        var items = Read(box, HistoryKind.Snapshot);
         box.PushFromOther("50");
-        Assert.Contains("На сервере были другие сейвы", Restore(box, first, expected: false).LastError);
-        Assert.Equal("50", box.ServerSave);
-        Assert.Equal("50", box.LocalSave);
-        // Со свежей историей выбор уже осознанный.
-        Restore(box, first);
+        var server = Sandbox.Git(box.Server, "rev-parse", "main");
+        Assert.False(Restore(box, items[2]).Unsent);
         Assert.Equal("0", box.ServerSave);
+        Assert.Equal("0", box.LocalSave);
+        Assert.Equal(server, Sandbox.Git(box.Repo, "rev-parse", "HEAD~1"));
+        // Отложенных нет: всё прежнее уже было на сервере.
+        Assert.Empty(Read(box, HistoryKind.Variant));
+
+        // Можно продолжить и с того, что играется здесь.
+        box.PushFromOther("60");
+        Restore(box, Read(box, HistoryKind.Snapshot)[0]);
+        Assert.Equal("0", box.ServerSave);
+        Assert.Equal(ServerState.Synchronized, View(box).State);
+        box.AssertClean();
+    }
+
+    [Fact]
+    public void Snapshot_known_only_to_the_server_can_be_chosen()
+    {
+        using var box = Played();
+        box.PushFromOther("50");
+        box.PushFromOther("60");
+        var added = View(box).New;
+        Assert.Equal(2, added.Count);
+        Restore(box, added[1]);
+        Assert.Equal("50", box.LocalSave);
+        Assert.Equal("50", box.ServerSave);
+
+        // Последний снимок сервера повторять незачем.
+        box.PushFromOther("70");
+        var count = int.Parse(Sandbox.Git(box.Server, "rev-list", "--count", "main"));
+        Restore(box, View(box).New[0]);
+        Assert.Equal("70", box.LocalSave);
+        Assert.Equal(count, box.SnapshotCount);
+
+        box.PushFromOther("80");
+        added = View(box).New;
+        box.Disconnect();
+        Assert.Contains("только на сервере", Restore(box, added[0], expected: false).LastError);
+        Assert.Equal("70", box.LocalSave);
+        box.Connect();
+    }
+
+    [Fact]
+    public void Unsent_saves_are_kept_when_another_snapshot_is_chosen()
+    {
+        using var box = Played();
+        var items = Read(box, HistoryKind.Snapshot);
+        box.Disconnect();
+        Restore(box, items[2]);
+        box.Connect();
+        box.PushFromOther("50");
+        var view = View(box);
+        Assert.Equal(ServerState.Diverged, view.State);
+        Assert.Single(view.New);
+        Assert.Single(view.Unsent);
+
+        Restore(box, items[1]);
+        Assert.Equal("1", box.ServerSave);
+        Assert.True(box.BackupContains("0"));
+        Assert.Single(Read(box, HistoryKind.Variant));
+        Assert.False(box.HasOfflineMark);
+        Assert.Equal(ServerState.Synchronized, View(box).State);
+    }
+
+    static ServerView View(Sandbox box) => ServerView.Read(box.Paths, LauncherConfig.Resolve(box.Settings, box.Paths));
+
+    [Fact]
+    public void Server_is_viewed_without_changing_the_saves()
+    {
+        using var box = Played();
+        // Настоящий сервер отдаёт список без содержимого, как и GitHub.
+        Sandbox.Git(box.Server, "config", "uploadpack.allowFilter", "true");
+        Sandbox.Git(box.Server, "config", "uploadpack.allowAnySHA1InWant", "true");
+        var refs = Sandbox.Git(box.Repo, "for-each-ref");
+        Assert.Equal(SnapshotPlace.Everywhere, View(box).PlaceOf(box.Head));
+        Assert.False(Directory.Exists(box.Paths.ServerCatalog));
+
+        for (var rank = 11; rank < 13; rank++)
+        {
+            var text = SummaryTests.SaveText(rank: rank);
+            box.PushFromOther(saves =>
+            {
+                File.WriteAllText(Path.Combine(saves, "CompleteSave.cfg"), text);
+                File.WriteAllText(Path.Combine(saves, "big.dat"), text + "много");
+            });
+        }
+        var view = View(box);
+        Assert.Equal(ServerState.NewerOnServer, view.State);
+        Assert.Equal(2, view.New.Count);
+        Assert.Equal(Sandbox.Git(box.Server, "rev-parse", "main"), view.Head);
+        Assert.Equal([SnapshotPlace.Server, SnapshotPlace.Everywhere], [view.PlaceOf(view.New[0].Id), view.PlaceOf(box.Head)]);
+        int Missing() => Sandbox.Git(box.Paths.ServerCatalog, "rev-list", "--objects", "--missing=print", "main").Split('\n').Count(x => x.StartsWith('?'));
+        var missing = Missing();
+        Assert.True(missing > 4, $"Не загружено объектов: {missing}");
+
+        History(box).PrepareServerSummaries(view.New);
+        Assert.Equal(missing - 2, Missing());
+        Assert.Equal([12, 11], view.New.Select(x => History(box).ReadServerSummary(x)!.Rank));
+        Assert.Equal(missing - 2, Missing());
+        Assert.Equal("2", box.LocalSave);
+        Assert.Equal(refs, Sandbox.Git(box.Repo, "for-each-ref"));
+
+        // Известное о сервере помнится и без связи, пока эти сейвы не загружены.
+        box.Disconnect();
+        view = View(box);
+        Assert.Equal(ServerState.Unavailable, view.State);
+        Assert.True(view.HasNewer);
+        Assert.Equal(SnapshotPlace.Unknown, view.PlaceOf(box.Head));
+        box.Connect();
+        Synchronize(box);
+        box.Disconnect();
+        Assert.False(View(box).HasNewer);
+        box.Connect();
+    }
+
+    [Fact]
+    public void Damaged_catalog_is_created_again()
+    {
+        using var box = Played();
+        box.PushFromOther("50");
+        Assert.Single(View(box).New);
+        box.PushFromOther("60");
+        File.WriteAllText(Path.Combine(box.Paths.ServerCatalog, "HEAD"), "x");
+        Assert.Equal(2, View(box).New.Count);
+    }
+
+    [Fact]
+    public void Compacted_history_of_another_computer_is_recognized()
+    {
+        using var box = Played();
+        var items = Read(box, HistoryKind.Snapshot);
+        // Другой компьютер оставил два последних снимка: коммиты новые, дата и содержимое прежние.
+        string? parent = null;
+        foreach (var item in items.Take(2).Reverse())
+        {
+            var date = Sandbox.Git(box.Repo, "log", "-1", "--format=%cI", item.Id);
+            Environment.SetEnvironmentVariable("GIT_COMMITTER_DATE", date);
+            try
+            {
+                parent = Sandbox.Git(box.Repo, ["commit-tree", item.Id + "^{tree}", "-m", "сжатый", .. parent is null ? Array.Empty<string>() : ["-p", parent]]);
+            }
+            finally { Environment.SetEnvironmentVariable("GIT_COMMITTER_DATE", null); }
+        }
+        Sandbox.Git(box.Repo, "update-ref", "refs/compact", parent!);
+        Sandbox.Git(box.Server, "fetch", "--quiet", box.Repo, "+refs/compact:refs/heads/main");
+        var view = View(box);
+        Assert.Equal(ServerState.Synchronized, view.State);
+        Assert.Empty(view.New);
+        Assert.Equal([SnapshotPlace.Everywhere, SnapshotPlace.Everywhere, SnapshotPlace.Here], items.Select(x => view.PlaceOf(x.Id)));
+
+        box.PushFromOther("50");
+        // Переписанная история уже получена, но новые сейвы ещё не приняты: здешние не становятся неотправленными.
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            view = View(box);
+            Assert.Equal(ServerState.NewerOnServer, view.State);
+            Assert.Single(view.New);
+            Assert.Empty(view.Unsent);
+            Sandbox.Git(box.Repo, "fetch", "--quiet", "origin");
+        }
+        Restore(box, items[1]);
+        Assert.Equal("1", box.ServerSave);
+        Assert.Empty(Read(box, HistoryKind.Variant));
+    }
+
+    [Fact]
+    public void Only_the_confirmed_saves_are_loaded()
+    {
+        using var box = Played();
+        box.PushFromOther("50");
+        var shown = View(box).Head;
+        box.PushFromOther("60");
+        var launcher = new Launcher(box.Paths, new SilentUi());
+        Assert.Equal(LauncherResult.Failed, launcher.Sync(shown));
+        Assert.Contains("успели появиться другие", launcher.LastError);
+        Assert.Equal("2", box.LocalSave);
+        Assert.Equal(LauncherResult.Success, launcher.Sync(View(box).Head));
+        Assert.Equal("60", box.LocalSave);
     }
 
     [Fact]
@@ -254,9 +427,7 @@ public sealed class HistoryTests
         box.Run("play", 0, "Y");
         box.Connect();
         box.PushFromOther("9");
-        // Игра здесь не нужна: решение о конфликте принимает сам возврат.
-        var launcher = new Launcher(box.Paths, new ChooseUi(choice));
-        launcher.Restore(Read(box, HistoryKind.Snapshot)[0]);
+        Synchronize(box, new ChooseUi(choice));
         Assert.Equal(kept, box.LocalSave);
 
         var variant = Assert.Single(Read(box, HistoryKind.Variant));

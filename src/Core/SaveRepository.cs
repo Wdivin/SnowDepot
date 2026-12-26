@@ -129,12 +129,13 @@ sealed partial class SaveRepository
 
     /// <summary>Синхронизация перед игрой или импортом. Без связи возвращает <see cref="SyncResult.Offline"/>.</summary>
     /// <param name="beforeGame">true — игрока можно спросить, действуют правила из настроек.</param>
-    public SyncResult Sync(bool beforeGame)
+    /// <param name="expected">Снимок сервера, на который согласился игрок. Другой не загружается.</param>
+    public SyncResult Sync(bool beforeGame, string? expected = null)
     {
         ui.Progress(LauncherStep.Sync);
         try
         {
-            var result = SyncWithServer(beforeGame);
+            var result = SyncWithServer(beforeGame, expected);
             ClearOfflineMark();
             return result;
         }
@@ -159,7 +160,8 @@ sealed partial class SaveRepository
         return SyncResult.Offline;
     }
 
-    SyncResult SyncWithServer(bool beforeGame)
+    /// <summary>Загружает историю сервера. Текущие сейвы не меняются.</summary>
+    (string Local, string Server) Fetch()
     {
         git.RunNetwork("fetch", "--progress", "--no-auto-maintenance", "--prune", config.Remote,
             $"+{RemoteBranch}:{RemoteRef}", $"+refs/heads/{VariantPrefix}*:{VariantRef(config.Remote, VariantPrefix)}*");
@@ -167,6 +169,14 @@ sealed partial class SaveRepository
         var local = git.Run("rev-parse", "HEAD");
         var server = git.Run("rev-parse", RemoteRef);
         log.Info($"Локальный снимок: {local}; на сервере: {server}.");
+        return (local, server);
+    }
+
+    SyncResult SyncWithServer(bool beforeGame, string? expected)
+    {
+        var (local, server) = Fetch();
+        if (expected is not null && server != expected)
+            throw new LauncherException("На сервере успели появиться другие сейвы. Ничего не изменено, посмотри на них и повтори.");
         if (local == server)
         {
             log.Ok("Личный репозиторий актуален.");
@@ -264,17 +274,26 @@ sealed partial class SaveRepository
 
     public SaveSummary? ReadSummary(string commit)
     {
+        return ReadSummary(git, commit);
+    }
+
+    public static SaveSummary? ReadSummary(GitClient git, string commit)
+    {
         SaveSummary? summary = null;
-        foreach (var file in git.Run("ls-tree", "--name-only", "-z", commit, "remote/").Split('\0'))
-        {
-            if (!SaveSummary.IsSaveSlot(Path.GetFileName(file))) continue;
-            summary = SaveSummary.Newest(summary, SaveSummary.TryParse(git.TryRun("show", $"{commit}:{file}")));
-        }
+        foreach (var (_, blob) in SaveSlots(git, commit))
+            summary = SaveSummary.Newest(summary, SaveSummary.TryParse(git.TryRun("cat-file", "blob", blob)));
         return summary;
     }
 
+    /// <summary>Файлы снимка с прогрессом игрока и их содержимое в Git.</summary>
+    public static IEnumerable<(string File, string Blob)> SaveSlots(GitClient git, string commit) =>
+        from line in git.Run("ls-tree", "-z", commit, "remote/").Split('\0')
+        let parts = line.Split('\t', 2)
+        where parts.Length == 2 && SaveSummary.IsSaveSlot(Path.GetFileName(parts[1]))
+        select (parts[1], parts[0].Split(' ')[2]);
+
     /// <summary>Компьютер из подписи снимка. Чужая подпись показывается целиком.</summary>
-    static string Origin(string message)
+    public static string Origin(string message)
     {
         var computer = CommitLabels().Match(message);
         var origin = computer.Success ? computer.Groups[1].Value : message;
@@ -288,21 +307,30 @@ sealed partial class SaveRepository
     /// <summary>Снимки от новых к старым и отложенные варианты, известные с последней сверки.</summary>
     public IReadOnlyList<HistoryItem> History()
     {
-        const string format = "%H%x1f%cd%x1f%s";
-        const string date = "--date=format:%d.%m.%Y %H:%M";
-        var items = new List<HistoryItem>();
-        foreach (var line in Lines(git.Run("log", date, "--format=" + format, "HEAD")))
-        {
-            var parts = line.Split('\x1f', 3);
-            items.Add(new(HistoryKind.Snapshot, parts[0], parts[1], Origin(parts[2]), items.Count == 0));
-        }
+        var items = Snapshots().Select((x, i) => x.ToItem(current: i == 0)).ToList();
         var root = VariantRef(config.Remote, "");
         foreach (var name in Lines(git.Run("for-each-ref", "--sort=-committerdate", "--format=%(refname)", root + VariantPrefix)))
         {
-            var parts = git.Run("log", "-1", date, "--format=" + format, name).Split('\x1f', 3);
-            items.Add(new(HistoryKind.Variant, name[root.Length..], parts[1], Origin(parts[2]), false));
+            var variant = Records("-1", name)[0];
+            items.Add(new(HistoryKind.Variant, name[root.Length..], variant.Date, Origin(variant.Message), false));
         }
         return items;
+    }
+
+    /// <summary>Снимки этого компьютера от новых к старым.</summary>
+    public IReadOnlyList<SnapshotRecord> Snapshots() => Records("HEAD");
+
+    SnapshotRecord[] Records(params string[] range) =>
+        SnapshotRecord.Parse(git.Run(["log", SnapshotRecord.DateFormat, SnapshotRecord.Format, .. range]));
+
+    /// <summary>Снимки, которых не было на сервере при последней сверке.</summary>
+    public IReadOnlySet<string> UnsentSnapshots()
+    {
+        var candidates = Records("HEAD", "--not", $"--remotes={config.Remote}");
+        if (candidates.Length == 0 || git.TryRun("rev-parse", "--verify", "--quiet", RemoteRef) is null) return candidates.Select(x => x.Commit).ToHashSet();
+        // Сжатие истории заменяет коммиты, но не сами снимки: уже отправленное остаётся отправленным.
+        var sent = Records(RemoteRef).Select(x => x.Key).ToHashSet();
+        return candidates.TakeWhile(x => !sent.Contains(x.Key)).Select(x => x.Commit).ToHashSet();
     }
 
     static IEnumerable<string> Lines(string text) => text.Split('\n').Select(x => x.TrimEnd('\r')).Where(x => x.Length > 0);
@@ -318,35 +346,71 @@ sealed partial class SaveRepository
     }
 
     /// <summary>
-    /// Возвращает содержимое снимка новым снимком поверх истории: текущие сейвы остаются в ней,
+    /// Снимок, поверх которого можно записать выбранные сейвы. Загружает историю сервера, но текущие сейвы не меняет:
+    /// до готовности нового снимка остаётся то, что было.
+    /// </summary>
+    /// <returns>null, если связи нет: тогда основой служит текущий снимок, а сервер узнает о нём позже.</returns>
+    public string? FindBase()
+    {
+        ui.Progress(LauncherStep.Sync);
+        // До загрузки: после неё видно не то, что отправлено отсюда, а то, что есть на сервере.
+        UpdateOfflineMark();
+        try
+        {
+            var (local, server) = Fetch();
+            return git.TryRun("merge-base", "--is-ancestor", server, local) is null ? server : local;
+        }
+        catch (GitException ex) when (ex.RemoteUnavailable)
+        {
+            log.Warn("Не удалось связаться с сервером.");
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// Делает содержимое снимка новым снимком поверх <paramref name="root"/>: более новые сейвы остаются в истории,
     /// а другой компьютер получит возврат как обычные новые сейвы.
     /// </summary>
     /// <returns>true, если снимок уже на сервере.</returns>
-    public bool Restore(string commit, bool offline) => Replace(Tree(commit), offline, RestoreSuffix);
-
-    /// <summary>То же для папки с сейвами. Рабочие файлы не меняются, пока снимок не готов целиком.</summary>
-    public bool RestoreFolder(string saves, bool offline, bool edited = false)
+    public bool Restore(string commit, string? root)
     {
-        var root = Path.GetDirectoryName(saves)!;
-        var temporary = new Dictionary<string, string> { ["GIT_INDEX_FILE"] = Path.Combine(root, "index"), ["GIT_WORK_TREE"] = root };
-        git.RunWith(temporary, "read-tree", "HEAD");
-        git.RunWith(temporary, "add", "-A", "-f", "--", Path.GetFileName(saves));
-        return Replace(git.RunWith(temporary, "write-tree"), offline, edited ? EditSuffix : RestoreSuffix);
+        if (git.TryRun("cat-file", "-e", commit + "^{commit}") is null)
+            throw new LauncherException(root is null
+                ? "Этот снимок есть только на сервере, а связи с ним нет."
+                : "Этого снимка на сервере уже нет. Посмотри обновлённый список и выбери снова.");
+        return Replace(Tree(commit), root, RestoreSuffix);
     }
 
-    bool Replace(string tree, bool offline, string suffix)
+    /// <summary>То же для папки с сейвами. Рабочие файлы не меняются, пока снимок не готов целиком.</summary>
+    public bool RestoreFolder(string saves, string? root, bool edited = false)
+    {
+        var folder = Path.GetDirectoryName(saves)!;
+        var temporary = new Dictionary<string, string> { ["GIT_INDEX_FILE"] = Path.Combine(folder, "index"), ["GIT_WORK_TREE"] = folder };
+        git.RunWith(temporary, "read-tree", root ?? "HEAD");
+        git.RunWith(temporary, "add", "-A", "-f", "--", Path.GetFileName(saves));
+        return Replace(git.RunWith(temporary, "write-tree"), root, edited ? EditSuffix : RestoreSuffix);
+    }
+
+    bool Replace(string tree, string? root, string suffix)
     {
         if (git.Run("ls-tree", "--name-only", tree, "remote/").Length == 0) throw new LauncherException("В этом варианте нет сейвов.");
-        if (tree == Tree("HEAD")) throw new LauncherException("Эти сейвы и так текущие.");
-        var commit = git.Run("commit-tree", tree, "-p", "HEAD", "-m", CommitMessage(suffix));
-        ResetTo(commit);
+        var local = git.Run("rev-parse", "HEAD");
+        var parent = root ?? local;
+        if (parent == local && tree == Tree(local)) throw new LauncherException("Эти сейвы и так текущие.");
+
+        // Неотправленное не входит в историю сервера и без этого пропало бы.
+        if (parent != local && HasOfflineMark() && Tree(local) != Tree(parent)) Backup(local, config.ComputerName);
+        // Последний снимок сервера уже готов, повторять его незачем.
+        var same = tree == Tree(parent);
+        ResetTo(same ? parent : git.Run("commit-tree", tree, "-p", parent, "-m", CommitMessage(suffix)));
         log.Ok(suffix == EditSuffix ? "Деньги и опыт изменены." : "Выбранные сейвы возвращены.");
-        if (!offline)
+        if (root is not null)
         {
             ui.Progress(LauncherStep.Upload);
             try
             {
-                git.RunNetwork("push", "--progress", config.Remote, $"{RemoteBranch}:{RemoteBranch}");
+                if (!same) git.RunNetwork("push", "--progress", config.Remote, $"{RemoteBranch}:{RemoteBranch}");
+                ClearOfflineMark();
                 return true;
             }
             catch (GitException ex) when (ex.RemoteUnavailable) { log.Warn("Связь пропала."); }
@@ -356,25 +420,31 @@ sealed partial class SaveRepository
         return false;
     }
 
+    public bool HasSameSaves(string commit) => Tree(commit) == Tree("HEAD");
+
     /// <summary>Содержимое текущего снимка: меняется, только если изменились сами сейвы.</summary>
     public string CurrentTree => Tree("HEAD");
 
-    /// <summary>Сравнивает личный репозиторий с сервером, ничего не загружая.</summary>
-    public ServerState CompareWithServer()
+    /// <summary>
+    /// Сравнивает личный репозиторий с сервером, ничего не загружая. Переписанная история выглядит
+    /// как более новая, даже если сейвы в ней те же.
+    /// </summary>
+    public (ServerState State, string? Head) CompareWithServer()
     {
         string server;
         try
         {
             server = git.RunNetwork("ls-remote", "--exit-code", "--heads", config.Remote, RemoteBranch).Split('\t')[0];
         }
-        catch (GitException) { return ServerState.Unavailable; }
-        if (server == git.Run("rev-parse", "HEAD")) return ServerState.Synchronized;
-        return git.TryRun("merge-base", "--is-ancestor", server, "HEAD") is null ? ServerState.NewerOnServer : ServerState.Unsent;
+        catch (GitException) { return (ServerState.Unavailable, null); }
+        if (server == git.Run("rev-parse", "HEAD")) return (ServerState.Synchronized, server);
+        if (git.TryRun("merge-base", "--is-ancestor", server, "HEAD") is not null) return (ServerState.Unsent, server);
+        return (UnsentSnapshots().Count > 0 ? ServerState.Diverged : ServerState.NewerOnServer, server);
     }
 
     /// <summary>Есть ли сейвы, которых ещё нет на сервере.</summary>
     public bool HasUnsentWork() => HasOfflineMark() || git.Run("status", "--porcelain").Length > 0 ||
-        git.Run("rev-list", "--count", "HEAD", "--not", $"--remotes={config.Remote}") != "0";
+        UnsentSnapshots().Count > 0;
 
     public string ServerAddress() => git.Run("remote", "get-url", config.Remote);
 
@@ -396,9 +466,9 @@ sealed partial class SaveRepository
     bool HasOfflineMark() => git.Run("for-each-ref", "--format=%(objectname)", OfflineRef).Length > 0;
 
     /// <summary>Вызывать до fetch, пока ссылка на сервер ещё показывает отправленное.</summary>
-    void UpdateOfflineMark()
+    public void UpdateOfflineMark()
     {
-        if (git.Run("rev-list", "--count", "HEAD", "--not", $"--remotes={config.Remote}") != "0")
+        if (UnsentSnapshots().Count > 0)
             git.Run("update-ref", OfflineRef, "HEAD");
     }
 

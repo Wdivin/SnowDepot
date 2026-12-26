@@ -136,7 +136,7 @@ public sealed partial class WindowTests
         using var box = new Sandbox();
         AddRealSave(box);
         using var screen = new Screen(box);
-        await screen.Until(() => screen.Shows("На сервере есть более новые сейвы"), "состояние сервера");
+        await screen.Until(() => screen.Shows("На сервере 1 новый снимок"), "состояние сервера");
         File.WriteAllText(box.HoldFile, "");
         await screen.Click("Играть");
         await screen.Until(() => screen.Shows("Игра запущена"), "запуск игры");

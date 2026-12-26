@@ -5,7 +5,7 @@ using System.Text.RegularExpressions;
 namespace SnowDepot;
 
 /// <summary>Почему сделана копия. Записывается в имя файла.</summary>
-public enum CopyReason { Game, Restore, Replaced }
+public enum CopyReason { Game, Restore, Replaced, Edit }
 
 /// <summary>
 /// Архивы сейвов на этом компьютере. Не зависят от Git: пригодятся, если снимок ушёл из истории при сжатии
@@ -36,16 +36,17 @@ sealed partial class SaveCopies(string folder, LogWriter log)
     /// <summary>
     /// Делает копию и сверяет её. Неудача не мешает игре: копия дополнительная, основные сейвы хранит Git.
     /// </summary>
-    public void Make(string source, CopyReason reason)
+    /// <returns>true, если копия этих сейвов есть.</returns>
+    public bool Make(string source, CopyReason reason)
     {
         try
         {
-            if (!FileTree.HasSaves(source)) return;
+            if (!FileTree.HasSaves(source)) return false;
             var fingerprint = FileTree.Fingerprint(source);
             if (List().FirstOrDefault()?.Fingerprint == fingerprint)
             {
                 log.Info("Копия этих сейвов уже есть.");
-                return;
+                return true;
             }
             var size = FileTree.Size(source);
             Directory.CreateDirectory(folder);
@@ -53,7 +54,7 @@ sealed partial class SaveCopies(string folder, LogWriter log)
             if (FileTree.FreeBytes(folder) < size * 3 + (128L << 20))
             {
                 log.Warn("Копия сейвов не сделана: мало свободного места.");
-                return;
+                return false;
             }
             foreach (var old in Directory.EnumerateFiles(folder, "*" + Unfinished)) File.Delete(old);
 
@@ -68,10 +69,12 @@ sealed partial class SaveCopies(string folder, LogWriter log)
             }
             finally { File.Delete(temporary); }
             log.Ok($"Копия сейвов сделана: {Path.GetFileName(target)}, {FileTree.FormatBytes(new FileInfo(target).Length)}.");
+            return true;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
         {
             log.Warn($"Копия сейвов не сделана: {ex.Message}");
+            return false;
         }
     }
 

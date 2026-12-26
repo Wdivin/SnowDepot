@@ -17,6 +17,7 @@ sealed class HistoryPage : UserControl
     readonly TextBlock status = AppDialog.Styled("Text", "");
     readonly ProgressBar progress = new() { IsIndeterminate = true, Margin = new Thickness(0, 0, 0, 8), Visibility = Visibility.Collapsed };
     readonly Button restore;
+    readonly Button edit;
     readonly Button delete;
     readonly Button show;
     // Содержимое варианта не меняется, поэтому повторно не читается.
@@ -28,6 +29,8 @@ sealed class HistoryPage : UserControl
     {
         this.host = host;
         restore = FormParts.Command("Вернуть эти сейвы…", () => AppHost.Start(Restore()), accent: true);
+        edit = FormParts.Command("Изменить деньги и опыт…", () => AppHost.Start(Edit()));
+        edit.ToolTip = "Меняет текущие сейвы, а не выбранный снимок.";
         delete = FormParts.Command("Удалить…", () => AppHost.Start(Delete()));
         show = FormParts.Command("Открыть папку", () => host.OpenFolder(Path.GetDirectoryName(Selected!.Id)!));
         AddSection(HistoryKind.Snapshot, "Снимки", "Появляются после каждой игры и общие для всех твоих компьютеров.");
@@ -42,7 +45,7 @@ sealed class HistoryPage : UserControl
         AutomationProperties.SetName(progress, "Ход работы");
         bottom.Children.Add(progress);
         bottom.Children.Add(status);
-        bottom.Children.Add(FormParts.Row(restore, delete, show));
+        bottom.Children.Add(FormParts.Row(restore, edit, delete, show));
         var layout = new DockPanel { Margin = new Thickness(24, 20, 24, 12) };
         DockPanel.SetDock(top, Dock.Top);
         DockPanel.SetDock(bottom, Dock.Bottom);
@@ -137,6 +140,7 @@ sealed class HistoryPage : UserControl
             }
             place.Text = summary?.Place ?? "Сохранение игры";
             details.Text = summary is null ? "" : WindowUi.Progress(summary);
+            if (item.Current) ShowState();
         }
     }
 
@@ -170,7 +174,7 @@ sealed class HistoryPage : UserControl
     async Task Restore()
     {
         if (Selected is not { } item || config is null || host.Busy) return;
-        var current = sections[0].List.Items.Cast<ListBoxItem>().Select(x => (HistoryItem)x.Tag).FirstOrDefault(x => x.Current);
+        var current = Current;
         if (AppDialog.Ask(host.Window, "Вернуть эти сейвы?",
                 "Следующая игра начнётся с них, и на другом компьютере тоже. Текущие сейвы не пропадут: они останутся в снимках и в копии на этом компьютере.",
                 WindowUi.Pair([("Вернуть", Info(item)), .. current is null ? Array.Empty<(string, SnapshotInfo)>() : [("Сейчас", Info(current))]])(),
@@ -187,6 +191,31 @@ sealed class HistoryPage : UserControl
         else if (!launcher.Canceled)
         {
             AppDialog.Tell(host.Window, "Сейвы не возвращены", launcher.LastError ?? "Подробности в журнале.");
+        }
+    }
+
+    HistoryItem? Current => sections[0].List.Items.Cast<ListBoxItem>().Select(x => (HistoryItem)x.Tag).FirstOrDefault(x => x.Current);
+
+    async Task Edit()
+    {
+        if (host.Busy || Current is not { } current || summaries.GetValueOrDefault(current.Id) is not { } summary) return;
+        var editor = new ProgressEditor(summary.Progress);
+        if (AppDialog.Ask(host.Window, "Изменить деньги и опыт",
+                $"Изменятся текущие сейвы: {summary.Place ?? "сохранение игры"}, {current.Date}. Прежние останутся в снимках и в копии на этом компьютере. " +
+                "Следующая игра начнётся с новыми значениями, и на другом компьютере тоже.",
+                editor, "Изменить", "Отмена") != 0 || !editor.Ready) return;
+        var wanted = editor.Value!;
+        var launcher = new Launcher(host.Paths, host.Ui);
+        var result = await host.Run(() => launcher.Edit(summary.Progress, wanted));
+        if (result == LauncherResult.Success)
+        {
+            status.Text = "Деньги и опыт изменены" + (launcher.Unsent
+                ? ". Сейвы отправятся на сервер при следующем запуске игры с интернетом."
+                : ", сейвы отправлены на сервер.");
+        }
+        else if (!launcher.Canceled)
+        {
+            AppDialog.Tell(host.Window, "Деньги и опыт не изменены", launcher.LastError ?? "Подробности в журнале.");
         }
     }
 
@@ -234,6 +263,8 @@ sealed class HistoryPage : UserControl
         tabs.IsEnabled = !host.Busy;
         restore.IsEnabled = !host.Busy && item is { Current: false };
         delete.IsEnabled = show.IsEnabled = !host.Busy && item is not null;
+        edit.IsEnabled = !host.Busy && Current is { } current && summaries.GetValueOrDefault(current.Id) is not null;
+        edit.Visibility = CurrentSection.Kind == HistoryKind.Snapshot ? Visibility.Visible : Visibility.Collapsed;
         delete.Visibility = CurrentSection.Kind == HistoryKind.Snapshot ? Visibility.Collapsed : Visibility.Visible;
         show.Visibility = CurrentSection.Kind == HistoryKind.Copy ? Visibility.Visible : Visibility.Collapsed;
     }

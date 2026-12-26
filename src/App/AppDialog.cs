@@ -5,6 +5,13 @@ using System.Windows.Input;
 
 namespace SnowDepot.App;
 
+/// <summary>Содержимое диалога, которое решает, можно ли нажать главную кнопку.</summary>
+interface IDialogInput
+{
+    bool Ready { get; }
+    event Action? ReadyChanged;
+}
+
 /// <summary>Единый вид вопросов и сообщений. Возвращает номер кнопки или -1, если окно закрыли.</summary>
 sealed class AppDialog : Window
 {
@@ -51,6 +58,11 @@ sealed class AppDialog : Window
             row.Children.Add(button);
         }
         Choices = choices;
+        if (content is IDialogInput input)
+        {
+            choices[0].IsEnabled = input.Ready;
+            input.ReadyChanged += () => choices[0].IsEnabled = input.Ready;
+        }
 
         var layout = new DockPanel();
         DockPanel.SetDock(row, Dock.Bottom);

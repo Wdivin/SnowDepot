@@ -16,6 +16,8 @@ public sealed partial class WindowTests
         public readonly AppHost Host;
         public readonly MainWindow Window;
         public readonly List<AppDialog> Dialogs = [];
+        /// <summary>Действия игрока в следующем диалоге до нажатия кнопки.</summary>
+        public Action<AppDialog>? Opening;
         readonly Queue<string> answers = [];
 
         public readonly FakeTray Tray = new();
@@ -34,6 +36,9 @@ public sealed partial class WindowTests
             AppDialog.Override = dialog =>
             {
                 Dialogs.Add(dialog);
+                var opening = Opening;
+                Opening = null;
+                opening?.Invoke(dialog);
                 Assert.True(this.answers.Count > 0, $"Неожиданный вопрос: {dialog.Title}. {dialog.Message}");
                 var answer = this.answers.Dequeue();
                 return answer.Length == 0 ? -1 : dialog.Choices.Select(x => (string)x.Content).ToList() is var texts && texts.Contains(answer)

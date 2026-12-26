@@ -263,6 +263,7 @@ public sealed partial class WindowTests
         await screen.OpenSettings("История");
         Assert.False(screen.FindButton("Сохранить")!.IsEnabled);
 
+        await screen.Until(() => screen.Shows("Пока не общие"), "правила сжатия");
         var count = screen.Field("Сжимать, когда снимков станет");
         count.Text = "много";
         screen.Tab("Окно");
@@ -278,7 +279,10 @@ public sealed partial class WindowTests
         logs.Text = Path.Combine(box.Root, "MyLogs");
         Assert.True(await screen.Settings.Save());
         var saved = Settings.Load(box.Paths.SettingsFile);
-        Assert.Equal((5, logs.Text), (saved.History.MaxSnapshots, saved.Folders.Logs));
+        Assert.Equal(logs.Text, saved.Folders.Logs);
+        // Правила сжатия записаны на сервер, а не в настройки этого компьютера.
+        Assert.Equal(3, saved.History.MaxSnapshots);
+        Assert.Contains("\"Max\": 5", Sandbox.Git(box.Server, "show", "snowdepot/profiles:profiles.json"));
 
         await screen.Click("Вернуть все папки по умолчанию");
         Assert.True(await screen.Settings.Save());

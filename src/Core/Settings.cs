@@ -130,6 +130,7 @@ public sealed class AppSettings
 
 public sealed class HistorySettings
 {
+    // Три значения ниже действуют для профилей, у которых нет своих: свои лежат рядом с именами, см. SnapshotLimits.
     public bool Compact { get; set; } = true;
     public int MinSnapshots { get; set; } = 2;
     public int MaxSnapshots { get; set; } = 10;
@@ -223,10 +224,7 @@ public sealed partial record LauncherConfig
     public static LauncherConfig Resolve(Settings settings, AppPaths paths)
     {
         var history = settings.History;
-        InRange(history.MinSnapshots, 1, int.MaxValue, "Наименьшее число снимков");
-        InRange(history.MaxSnapshots, 1, int.MaxValue, "Наибольшее число снимков");
-        if (history.MaxSnapshots <= history.MinSnapshots)
-            throw new LauncherException("Наибольшее число снимков должно быть больше наименьшего.");
+        new SnapshotLimits(history.Compact, history.MaxSnapshots, history.MinSnapshots).Check();
         InRange(history.CopyCount, 1, 1000, "Число хранимых копий");
         InRange(history.CopyDays, 1, 3650, "Срок хранения копий в днях");
         InRange(settings.Logs.Retention, 1, 1000, "Число хранимых логов");

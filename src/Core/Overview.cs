@@ -13,8 +13,6 @@ public enum OverviewState
     Ready,
 }
 
-public enum ServerState { Synchronized, Unsent, NewerOnServer, Unavailable }
-
 /// <summary>Состояние для главного экрана.</summary>
 public sealed record Overview(OverviewState State, string? Message, SnapshotInfo? Local, LauncherConfig? Config)
 {
@@ -54,10 +52,6 @@ public sealed record Overview(OverviewState State, string? Message, SnapshotInfo
             return new(OverviewState.Problem, ex.Message, null, config);
         }
     }
-
-    /// <summary>Обращается к серверу, может занять несколько секунд.</summary>
-    public static ServerState ReadServer(LauncherConfig config) =>
-        new SaveRepository(config, new LogWriter(new SilentUi()), new SilentUi()).CompareWithServer();
 
     public string? ReadServerAddress()
     {

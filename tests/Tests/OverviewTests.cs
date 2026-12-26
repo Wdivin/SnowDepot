@@ -21,7 +21,7 @@ public sealed class OverviewTests
         Assert.Equal(OverviewState.Ready, overview.State);
         Assert.Equal(27, overview.Local!.Summary!.Rank);
         Assert.Equal(Environment.MachineName, overview.Local.Origin);
-        Assert.Equal(ServerState.Synchronized, Overview.ReadServer(overview.Config!));
+        Assert.Equal(ServerState.Synchronized, ServerView.Read(box.Paths, overview.Config!).State);
         Assert.Equal(box.Server, overview.ReadServerAddress());
     }
 
@@ -30,15 +30,15 @@ public sealed class OverviewTests
     {
         using var box = new Sandbox();
         var overview = Overview.Read(box.Paths);
-        Assert.Equal(ServerState.Synchronized, Overview.ReadServer(overview.Config!));
+        Assert.Equal(ServerState.Synchronized, ServerView.Read(box.Paths, overview.Config!).State);
 
         box.PushFromOther("50");
         var head = box.Head;
-        Assert.Equal(ServerState.NewerOnServer, Overview.ReadServer(overview.Config!));
+        Assert.Equal(ServerState.NewerOnServer, ServerView.Read(box.Paths, overview.Config!).State);
         Assert.Equal(head, box.Head);
 
         box.Disconnect();
-        Assert.Equal(ServerState.Unavailable, Overview.ReadServer(overview.Config!));
+        Assert.Equal(ServerState.Unavailable, ServerView.Read(box.Paths, overview.Config!).State);
         box.Connect();
     }
 
@@ -49,7 +49,7 @@ public sealed class OverviewTests
         box.Disconnect();
         box.Run("play", 0, "Y");
         box.Connect();
-        Assert.Equal(ServerState.Unsent, Overview.ReadServer(Overview.Read(box.Paths).Config!));
+        Assert.Equal(ServerState.Unsent, ServerView.Read(box.Paths, Overview.Read(box.Paths).Config!).State);
     }
 
     [Fact]

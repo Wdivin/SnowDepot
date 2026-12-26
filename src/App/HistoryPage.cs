@@ -5,7 +5,10 @@ using System.Windows.Controls;
 
 namespace SnowDepot.App;
 
-/// <summary>Прежние сейвы и возврат к ним. Список читается с этого компьютера и не ждёт сервера.</summary>
+/// <summary>
+/// Сейвы на этом компьютере и на сервере. Местный список показывается сразу, ответ сервера приходит следом.
+/// Просмотр ничего не меняет: сейвы заменяются только после выбора игрока.
+/// </summary>
 sealed class HistoryPage : UserControl
 {
     /// <summary>Вкладка одного вида вариантов.</summary>
@@ -21,6 +24,10 @@ sealed class HistoryPage : UserControl
     readonly Button edit;
     readonly Button delete;
     readonly Button show;
+    readonly TextBlock reason = AppDialog.Styled("Secondary", "");
+    /// <summary>Показанные строки: подробности приходят позже самих строк.</summary>
+    readonly Dictionary<string, Row> rows = [];
+    IReadOnlyList<HistoryItem> snapshots = [];
     // Содержимое варианта не меняется, поэтому повторно не читается.
     readonly Dictionary<string, SaveSummary?> summaries = [];
     LauncherConfig? config;
@@ -29,7 +36,7 @@ sealed class HistoryPage : UserControl
     public HistoryPage(AppHost host)
     {
         this.host = host;
-        restore = FormParts.Command("Вернуть эти сейвы…", () => AppHost.Start(Restore()), accent: true);
+        restore = FormParts.Command("Играть с этого снимка…", () => AppHost.Start(Restore()), accent: true);
         edit = FormParts.Command("Изменить деньги и опыт…", () => AppHost.Start(Edit()));
         edit.ToolTip = "Меняет текущие сейвы, а не выбранный снимок.";
         delete = FormParts.Command("Удалить…", () => AppHost.Start(Delete()));
@@ -41,7 +48,8 @@ sealed class HistoryPage : UserControl
 
         var top = new StackPanel();
         top.Children.Add(AppDialog.Styled("PageTitle", "История"));
-        server = new ServerBar(() => AppHost.Start(Sync()), () => AppHost.Start(CheckServer())) { Margin = new Thickness(0, 0, 0, 12), Visibility = Visibility.Collapsed };
+        server = new ServerBar(host, expected => AppHost.Start(Sync(expected)), () => { status.Text = ""; AppHost.Start(CheckServer()); }) { Margin = new Thickness(0, 0, 0, 12), Visibility = Visibility.Collapsed };
+        server.Changed += ShowServer;
         top.Children.Add(server);
         var bottom = new StackPanel { Margin = new Thickness(0, 12, 0, 0) };
         AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
@@ -49,6 +57,8 @@ sealed class HistoryPage : UserControl
         bottom.Children.Add(progress);
         bottom.Children.Add(status);
         bottom.Children.Add(FormParts.Row(restore, edit, delete, show));
+        AutomationProperties.SetLiveSetting(reason, AutomationLiveSetting.Polite);
+        bottom.Children.Add(reason);
         var layout = new DockPanel { Margin = new Thickness(24, 20, 24, 12) };
         DockPanel.SetDock(top, Dock.Top);
         DockPanel.SetDock(bottom, Dock.Bottom);
@@ -119,61 +129,152 @@ sealed class HistoryPage : UserControl
             return;
         }
 
-        var rows = new List<(HistoryItem Item, TextBlock Place, TextBlock Progress)>();
-        foreach (var section in sections)
+        rows.Clear();
+        snapshots = [.. items.Where(x => x.Kind == HistoryKind.Snapshot)];
+        ShowSnapshots();
+        foreach (var section in sections.Skip(1))
         {
             section.List.Items.Clear();
-            foreach (var item in items.Where(x => x.Kind == section.Kind))
-            {
-                var (row, place, details) = Row(item);
-                section.List.Items.Add(row);
-                rows.Add((item, place, details));
-            }
-            section.Tab.Header = section.List.Items.Count == 0 ? section.Title : $"{section.Title} ({section.List.Items.Count})";
+            foreach (var item in items.Where(x => x.Kind == section.Kind)) AddRow(section.List, item, SnapshotPlace.Unknown);
+            ShowCount(section, section.List.Items.Count);
         }
         ShowState();
         server.Visibility = Visibility.Visible;
         AppHost.Start(CheckServer());
-
         var history = new SaveHistory(host.Paths, config);
-        foreach (var (item, place, details) in rows)
+        await ReadDetails(items, history.ReadSummary, id);
+    }
+
+    /// <summary>Снимки сервера и этого компьютера. До ответа сервера показаны только местные.</summary>
+    void ShowSnapshots()
+    {
+        var section = sections[0];
+        var selected = (section.List.SelectedItem as ListBoxItem)?.Tag as HistoryItem;
+        var view = server.View;
+        section.List.Items.Clear();
+        var added = view?.New ?? [];
+        var unsent = snapshots.Where(x => view is not null && view.Unsent.Contains(x.Id)).ToArray();
+        var rest = snapshots.Except(unsent).ToArray();
+        AddGroup("Новые на сервере", added);
+        AddGroup("Не отправлены", unsent);
+        AddGroup(view is null || rest.Any(x => view.PlaceOf(x.Id) != SnapshotPlace.Everywhere) ? "На этом компьютере" : "На этом компьютере и на сервере", rest);
+        ShowCount(section, added.Count + snapshots.Count);
+
+        void AddGroup(string title, IReadOnlyList<HistoryItem> group)
         {
-            if (!summaries.TryGetValue(item.Id, out var summary))
+            if (group.Count == 0) return;
+            var text = AppDialog.Styled("Secondary", $"{title} ({group.Count})");
+            text.FontWeight = FontWeights.SemiBold;
+            // Заголовок стоит в списке, но выбрать его нельзя.
+            section.List.Items.Add(new ListBoxItem { Content = text, Focusable = false, IsHitTestVisible = false, Padding = new Thickness(12, 8, 12, 2) });
+            foreach (var item in group)
             {
-                try { summary = await Task.Run(() => history.ReadSummary(item)); }
-                catch (Exception ex) when (AppHost.IsExpected(ex)) { /* Вариант виден и без подробностей. */ }
-                if (id != request) return;
-                summaries[item.Id] = summary;
+                var row = AddRow(section.List, item, view?.PlaceOf(item.Id) ?? SnapshotPlace.Unknown);
+                if (item.Id == selected?.Id) section.List.SelectedItem = row;
             }
-            place.Text = summary?.Place ?? "Сохранение игры";
-            details.Text = summary is null ? "" : WindowUi.Progress(summary);
+        }
+    }
+
+    static void ShowCount(Section section, int count) => section.Tab.Header = count == 0 ? section.Title : $"{section.Title} ({count})";
+
+    /// <summary>Подробности читаются по одному: каждое чтение занимает заметное время.</summary>
+    async Task ReadDetails(IEnumerable<HistoryItem> items, Func<HistoryItem, SaveSummary?> read, int id)
+    {
+        foreach (var item in items)
+        {
+            if (summaries.ContainsKey(item.Id)) continue;
+            SaveSummary? summary = null;
+            try { summary = await Task.Run(() => read(item)); }
+            catch (Exception ex) when (AppHost.IsExpected(ex)) { /* Вариант виден и без подробностей. */ }
+            if (id != request) return;
+            summaries[item.Id] = summary;
+            if (rows.TryGetValue(item.Id, out var row)) row.Show(summary);
             if (item.Current) ShowState();
         }
     }
 
-    static (ListBoxItem Row, TextBlock Place, TextBlock Details) Row(HistoryItem item)
+    /// <summary>Поля строки, которые заполняются позже.</summary>
+    sealed record Row(TextBlock Place, TextBlock Details)
     {
-        var place = AppDialog.Styled("Text", "…");
-        place.FontWeight = FontWeights.SemiBold;
+        public void Show(SaveSummary? summary)
+        {
+            Place.Text = summary?.Place ?? "Сохранение игры";
+            Details.Text = summary is null ? "" : WindowUi.Progress(summary);
+        }
+    }
+
+    ListBoxItem AddRow(ListBox list, HistoryItem item, SnapshotPlace place)
+    {
+        var title = AppDialog.Styled("Text", "…");
+        title.FontWeight = FontWeights.SemiBold;
         var details = AppDialog.Styled("Text", "");
+        var head = new WrapPanel();
+        head.Children.Add(title);
+        if (item.Current)
+        {
+            var current = Badge("Играется сейчас", "TextFillColorPrimaryBrush", "SubtleFillColorTertiaryBrush");
+            current.Margin = new Thickness(8, 0, 0, 0);
+            head.Children.Add(current);
+        }
         var left = new StackPanel();
-        left.Children.Add(place);
+        left.Children.Add(head);
         left.Children.Add(details);
         var right = new StackPanel { Margin = new Thickness(16, 0, 0, 0) };
         var date = AppDialog.Styled("Text", item.Date);
-        var origin = AppDialog.Styled("Secondary", item.Current ? $"Текущие, {item.Origin}" : item.Origin);
+        var origin = AppDialog.Styled("Secondary", item.Origin);
         date.TextAlignment = origin.TextAlignment = TextAlignment.Right;
         right.Children.Add(date);
         right.Children.Add(origin);
         Grid.SetColumn(right, 1);
-        var row = new ListBoxItem
+        var grid = new Grid { ColumnDefinitions = { new ColumnDefinition(), new ColumnDefinition { Width = GridLength.Auto } }, Children = { left, right } };
+        var (text, color, background) = place switch
         {
-            Tag = item,
-            Padding = new Thickness(12, 8, 12, 8),
-            Content = new Grid { ColumnDefinitions = { new ColumnDefinition(), new ColumnDefinition { Width = GridLength.Auto } }, Children = { left, right } },
+            SnapshotPlace.Server => ("Только на сервере", "SystemFillColorCautionBrush", "SystemFillColorCautionBackgroundBrush"),
+            SnapshotPlace.Here => ("Только здесь", "SystemFillColorCautionBrush", "SystemFillColorCautionBackgroundBrush"),
+            SnapshotPlace.Everywhere => ("Здесь и на сервере", "SystemFillColorSuccessBrush", "SystemFillColorSuccessBackgroundBrush"),
+            _ => ("", "", ""),
         };
-        AutomationProperties.SetName(row, $"{item.Date}, {origin.Text}");
-        return (row, place, details);
+        if (text.Length > 0)
+        {
+            var tag = Badge(text, color, background);
+            tag.HorizontalAlignment = HorizontalAlignment.Right;
+            // Одинаковая ширина: даты стоят друг под другом.
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(160) });
+            Grid.SetColumn(tag, 2);
+            grid.Children.Add(tag);
+        }
+        var row = new ListBoxItem { Tag = item, Padding = new Thickness(12, 8, 12, 8), Content = grid };
+        AutomationProperties.SetName(row, string.Join(", ", new[] { item.Date, item.Origin, item.Current ? "играется сейчас" : "", text }.Where(x => x.Length > 0)));
+        list.Items.Add(row);
+        rows[item.Id] = new(title, details);
+        if (summaries.TryGetValue(item.Id, out var summary)) rows[item.Id].Show(summary);
+        return row;
+    }
+
+    static Border Badge(string text, string color, string background)
+    {
+        var label = AppDialog.Styled("Secondary", text);
+        label.SetResourceReference(TextBlock.ForegroundProperty, color);
+        var tag = new Border { Child = label, CornerRadius = new CornerRadius(4), Padding = new Thickness(8, 1, 8, 2), VerticalAlignment = VerticalAlignment.Center };
+        tag.SetResourceReference(Border.BackgroundProperty, background);
+        return tag;
+    }
+
+    void ShowServer()
+    {
+        // Пока идёт повторная проверка, остаётся прежний список: иначе пропал бы выбранный снимок.
+        if (server.View is not null) ShowSnapshots();
+        ShowState();
+        if (server.View is { New.Count: > 0 } view && config is { } known) AppHost.Start(ReadServerDetails(view.New, new SaveHistory(host.Paths, known)));
+    }
+
+    async Task ReadServerDetails(IReadOnlyList<HistoryItem> items, SaveHistory history)
+    {
+        var id = request;
+        if (items.All(x => summaries.ContainsKey(x.Id))) return;
+        try { await Task.Run(() => history.PrepareServerSummaries(items.Where(x => !summaries.ContainsKey(x.Id)))); }
+        catch (Exception ex) when (AppHost.IsExpected(ex)) { /* Подробности прочитаются по одному. */ }
+        if (id == request) await ReadDetails(items, history.ReadServerSummary, id);
     }
 
     async Task CheckServer()
@@ -183,15 +284,15 @@ sealed class HistoryPage : UserControl
 
     // ---- действия ----
 
-    async Task Sync()
+    async Task Sync(string? expected)
     {
         if (host.Busy) return;
         var launcher = new Launcher(host.Paths, host.Ui);
-        var result = await host.Run(launcher.Sync);
+        var result = await host.Run(() => launcher.Sync(expected));
         if (result == LauncherResult.Success)
             status.Text = launcher.Outcome switch
             {
-                SyncOutcome.Loaded => "Загружены более новые сейвы с сервера.",
+                SyncOutcome.Loaded => "Сейвы с сервера загружены, следующая игра начнётся с них.",
                 SyncOutcome.Sent => "Сейвы отправлены на сервер.",
                 SyncOutcome.Offline => "Нет связи с сервером, ничего не изменено.",
                 _ => "На сервере те же сейвы.",
@@ -200,71 +301,45 @@ sealed class HistoryPage : UserControl
             AppDialog.Tell(host.Window, "Сейвы не сверены", launcher.LastError ?? "Подробности в журнале.");
     }
 
-    /// <summary>
-    /// Перед вопросом игроку сверяет сейвы с сервером: выбирать и менять нужно то, что действительно последнее.
-    /// null — сверка не удалась, причина уже показана.
-    /// </summary>
-    async Task<(HistoryItem Item, SaveSummary? Summary, string Note)?> Latest()
-    {
-        var launcher = new Launcher(host.Paths, host.Ui);
-        // Чтение входит в ту же операцию, чтобы до вопроса нельзя было начать другую.
-        var found = await host.Run<(HistoryItem Item, SaveSummary? Summary)?>(() =>
-        {
-            if (launcher.Sync() != LauncherResult.Success) return null;
-            var history = new SaveHistory(host.Paths, config!);
-            var current = history.Read().First(x => x.Current);
-            return (current, history.ReadSummary(current));
-        });
-        if (found is not var (item, summary))
-        {
-            if (!launcher.Canceled) AppDialog.Tell(host.Window, "Сейвы не сверены", launcher.LastError ?? "Подробности в журнале.");
-            return null;
-        }
-        summaries[item.Id] = summary;
-        return (item, summary, launcher.Outcome switch
-        {
-            SyncOutcome.Loaded => "\n\nС сервера только что загружены более новые сейвы.",
-            SyncOutcome.Offline => "\n\nНет связи с сервером. Если там есть более новые сейвы, позже придётся выбрать, какие оставить.",
-            _ => "",
-        });
-    }
+    /// <summary>Без связи неизвестно, что на сервере. Решение остаётся за игроком.</summary>
+    const string OfflineWarning = "\n\nНет связи с сервером. Если там есть более новые сейвы, позже придётся выбрать, какие оставить. Второй вариант останется в «Отложенных».";
 
     async Task Restore()
     {
-        if (Selected is not { } item || config is null || host.Busy || await Latest() is not { } latest) return;
-        if (AppDialog.Ask(host.Window, "Вернуть эти сейвы?",
-                "Следующая игра начнётся с них, и на другом компьютере тоже. Текущие сейвы не пропадут: они останутся в снимках и в копии на этом компьютере." + latest.Note,
-                WindowUi.Pair(("Вернуть", Info(item)), ("Сейчас", Info(latest.Item)))(),
-                "Вернуть", "Отмена") != 0) return;
+        if (Selected is not { } item || Current is not { } current || server.View is not { } view || host.Busy) return;
+        var note = view.State switch
+        {
+            ServerState.NewerOnServer => " Более новые сейвы с сервера останутся в истории.",
+            ServerState.Diverged => " Сейвы с сервера останутся в истории, а неотправленные отсюда уйдут в «Отложенные».",
+            ServerState.Unavailable => " Нынешние останутся в снимках." + OfflineWarning,
+            _ => " Нынешние не пропадут: они останутся в снимках.",
+        };
+        var cards = item.Current ? WindowUi.Pair(("Останется", Info(item))) : WindowUi.Pair(("Сейчас", Info(current)), ("Станет", Info(item)));
+        if (AppDialog.Ask(host.Window, "Играть с этих сейвов?", "Следующая игра начнётся с них, и на другом компьютере тоже." + note, cards(), "Выбрать", "Отмена") != 0) return;
         var launcher = new Launcher(host.Paths, host.Ui);
         var result = await host.Run(() => launcher.Restore(item));
         if (result == LauncherResult.Success)
         {
             tabs.SelectedIndex = 0;
-            status.Text = $"Сейвы от {item.Date} возвращены" + (launcher.Unsent
-                ? ". Они отправятся на сервер при следующем запуске игры с интернетом."
-                : " и отправлены на сервер.");
+            status.Text = $"Следующая игра начнётся с сейвов от {item.Date}. " + (launcher.Unsent
+                ? "Они отправятся на сервер, когда появится связь и ты нажмёшь «Отправить» или «Играть»."
+                : "На сервере они тоже последние.");
         }
         else if (!launcher.Canceled)
         {
-            AppDialog.Tell(host.Window, "Сейвы не возвращены", launcher.LastError ?? "Подробности в журнале.");
+            AppDialog.Tell(host.Window, "Сейвы не выбраны", launcher.LastError ?? "Подробности в журнале.");
         }
     }
 
-    HistoryItem? Current => sections[0].List.Items.Cast<ListBoxItem>().Select(x => (HistoryItem)x.Tag).FirstOrDefault(x => x.Current);
+    HistoryItem? Current => snapshots.FirstOrDefault(x => x.Current);
 
     async Task Edit()
     {
-        if (config is null || host.Busy || await Latest() is not { } latest) return;
-        if (latest.Summary is not { } summary)
-        {
-            AppDialog.Tell(host.Window, "Деньги и опыт не изменить", "Формат этого сейва незнаком, менять его небезопасно.");
-            return;
-        }
+        if (Current is not { } current || server.View is not { } view || host.Busy || summaries.GetValueOrDefault(current.Id) is not { } summary) return;
         var editor = new ProgressEditor(summary.Progress);
         if (AppDialog.Ask(host.Window, "Изменить деньги и опыт",
-                $"Изменятся текущие сейвы: {summary.Place ?? "сохранение игры"}, {latest.Item.Date}. Прежние останутся в снимках и в копии на этом компьютере. " +
-                "Следующая игра начнётся с новыми значениями, и на другом компьютере тоже." + latest.Note,
+                $"Изменятся текущие сейвы: {summary.Place ?? "сохранение игры"}, {current.Date}. Прежние останутся в снимках и в копии на этом компьютере. " +
+                "Следующая игра начнётся с новыми значениями, и на другом компьютере тоже." + (view.State == ServerState.Unavailable ? OfflineWarning : ""),
                 editor, "Изменить", "Отмена") != 0 || !editor.Ready) return;
         var wanted = editor.Value!;
         var launcher = new Launcher(host.Paths, host.Ui);
@@ -272,7 +347,7 @@ sealed class HistoryPage : UserControl
         if (result == LauncherResult.Success)
         {
             status.Text = "Деньги и опыт изменены" + (launcher.Unsent
-                ? ". Сейвы отправятся на сервер при следующем запуске игры с интернетом."
+                ? ". Сейвы отправятся на сервер, когда появится связь и ты нажмёшь «Отправить» или «Играть»."
                 : ", сейвы отправлены на сервер.");
         }
         else if (!launcher.Canceled)
@@ -324,11 +399,39 @@ sealed class HistoryPage : UserControl
     {
         var item = Selected;
         tabs.IsEnabled = server.IsEnabled = !host.Busy;
-        restore.IsEnabled = !host.Busy && item is { Current: false };
+        restore.Content = CurrentSection.Kind switch
+        {
+            HistoryKind.Copy => "Играть с этой копии…",
+            HistoryKind.Variant => "Играть с этого варианта…",
+            _ => "Играть с этого снимка…",
+        };
         delete.IsEnabled = show.IsEnabled = !host.Busy && item is not null;
-        edit.IsEnabled = !host.Busy && Current is { } current && summaries.GetValueOrDefault(current.Id) is not null;
+        var (canRestore, canEdit, why) = Allowed(item);
+        restore.IsEnabled = !host.Busy && canRestore;
+        edit.IsEnabled = !host.Busy && canEdit;
+        reason.Text = host.Busy ? "" : why;
+        reason.Visibility = reason.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
         edit.Visibility = CurrentSection.Kind == HistoryKind.Snapshot ? Visibility.Visible : Visibility.Collapsed;
         delete.Visibility = CurrentSection.Kind == HistoryKind.Snapshot ? Visibility.Collapsed : Visibility.Visible;
         show.Visibility = CurrentSection.Kind == HistoryKind.Copy ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    /// <summary>Что можно сделать сейчас и почему нельзя остального. Пока неизвестно, что на сервере, выбирать не из чего.</summary>
+    (bool Restore, bool Edit, string Reason) Allowed(HistoryItem? item)
+    {
+        if (Current is not { } current) return (false, false, "");
+        if (server.View is not { } view) return (false, false, "Выбор и правка откроются после проверки сервера.");
+        var remote = view.New.Any(x => x.Id == item?.Id);
+        // Текущий снимок тоже можно выбрать, если на сервере уже другой: тогда последним станет он.
+        var restore = item is not null && (!item.Current || view.State is ServerState.NewerOnServer or ServerState.Diverged) &&
+            !(remote && view.State == ServerState.Unavailable);
+        var edit = !view.HasNewer && view.State != ServerState.Unsent && summaries.GetValueOrDefault(current.Id) is not null;
+        var why = CurrentSection.Kind != HistoryKind.Snapshot ? ""
+            : view.HasNewer ? "Правка закрыта: сначала реши, с чего играть. Загрузи сейвы с сервера или выбери снимок."
+            : view.State == ServerState.Unsent ? "Правка закрыта: сначала отправь сейвы на сервер."
+            : view.State == ServerState.Unavailable ? "Правка и выбор снимка доступны, но более новые сейвы могут быть на сервере."
+            : "";
+        if (remote && view.State == ServerState.Unavailable) why = "Этот снимок есть только на сервере, для него нужна связь.";
+        return (restore, edit, why);
     }
 }

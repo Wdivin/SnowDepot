@@ -148,8 +148,9 @@ public sealed class EditTests
         Assert.Equal(head, box.Head);
 
         box.PushFromOther("50");
-        Assert.Contains("На сервере были другие сейвы", Edit(box, wanted, expected: false).LastError);
-        Assert.Equal("50", box.LocalSave);
+        Assert.Contains("На сервере есть более новые сейвы", Edit(box, wanted, expected: false).LastError);
+        Assert.Equal(head, box.Head);
+        Assert.Equal("50", box.ServerSave);
         Assert.Empty(Sandbox.Git(box.Repo, "status", "--porcelain"));
     }
 

@@ -25,6 +25,9 @@ public sealed class AppPaths
 
     public string LockFile => Path.Combine(DataRoot, "session.lock");
 
+    /// <summary>Список снимков сервера без самих сейвов. Служебная папка, создаётся заново при необходимости.</summary>
+    public string ServerCatalog => Path.Combine(DataRoot, "ServerCatalog");
+
     public string DefaultSharedSaves { get; }
     public string DefaultRepository => Path.Combine(DataRoot, "SavesRepo");
     public string DefaultBackups => Path.Combine(DataRoot, "Backups");

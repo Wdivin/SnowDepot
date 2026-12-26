@@ -16,6 +16,7 @@ sealed class HistoryPage : UserControl
     readonly TabControl tabs = new();
     readonly TextBlock status = AppDialog.Styled("Text", "");
     readonly ProgressBar progress = new() { IsIndeterminate = true, Margin = new Thickness(0, 0, 0, 8), Visibility = Visibility.Collapsed };
+    readonly ServerBar server;
     readonly Button restore;
     readonly Button edit;
     readonly Button delete;
@@ -40,6 +41,8 @@ sealed class HistoryPage : UserControl
 
         var top = new StackPanel();
         top.Children.Add(AppDialog.Styled("PageTitle", "История"));
+        server = new ServerBar(() => AppHost.Start(Sync()), () => AppHost.Start(CheckServer())) { Margin = new Thickness(0, 0, 0, 12), Visibility = Visibility.Collapsed };
+        top.Children.Add(server);
         var bottom = new StackPanel { Margin = new Thickness(0, 12, 0, 0) };
         AutomationProperties.SetLiveSetting(status, AutomationLiveSetting.Polite);
         AutomationProperties.SetName(progress, "Ход работы");
@@ -65,6 +68,7 @@ sealed class HistoryPage : UserControl
             host.BusyChanged -= OnBusy;
             host.Ui.Progressed -= OnStep;
             request++;
+            server.Cancel();
         };
     }
 
@@ -109,6 +113,7 @@ sealed class HistoryPage : UserControl
         {
             if (id != request) return;
             foreach (var section in sections) section.List.Items.Clear();
+            server.Visibility = Visibility.Collapsed;
             status.Text = ex.Message;
             ShowState();
             return;
@@ -127,6 +132,8 @@ sealed class HistoryPage : UserControl
             section.Tab.Header = section.List.Items.Count == 0 ? section.Title : $"{section.Title} ({section.List.Items.Count})";
         }
         ShowState();
+        server.Visibility = Visibility.Visible;
+        AppHost.Start(CheckServer());
 
         var history = new SaveHistory(host.Paths, config);
         foreach (var (item, place, details) in rows)
@@ -169,15 +176,65 @@ sealed class HistoryPage : UserControl
         return (row, place, details);
     }
 
+    async Task CheckServer()
+    {
+        if (config is not null) await server.Check(config);
+    }
+
     // ---- действия ----
+
+    async Task Sync()
+    {
+        if (host.Busy) return;
+        var launcher = new Launcher(host.Paths, host.Ui);
+        var result = await host.Run(launcher.Sync);
+        if (result == LauncherResult.Success)
+            status.Text = launcher.Outcome switch
+            {
+                SyncOutcome.Loaded => "Загружены более новые сейвы с сервера.",
+                SyncOutcome.Sent => "Сейвы отправлены на сервер.",
+                SyncOutcome.Offline => "Нет связи с сервером, ничего не изменено.",
+                _ => "На сервере те же сейвы.",
+            };
+        else if (!launcher.Canceled)
+            AppDialog.Tell(host.Window, "Сейвы не сверены", launcher.LastError ?? "Подробности в журнале.");
+    }
+
+    /// <summary>
+    /// Перед вопросом игроку сверяет сейвы с сервером: выбирать и менять нужно то, что действительно последнее.
+    /// null — сверка не удалась, причина уже показана.
+    /// </summary>
+    async Task<(HistoryItem Item, SaveSummary? Summary, string Note)?> Latest()
+    {
+        var launcher = new Launcher(host.Paths, host.Ui);
+        // Чтение входит в ту же операцию, чтобы до вопроса нельзя было начать другую.
+        var found = await host.Run<(HistoryItem Item, SaveSummary? Summary)?>(() =>
+        {
+            if (launcher.Sync() != LauncherResult.Success) return null;
+            var history = new SaveHistory(host.Paths, config!);
+            var current = history.Read().First(x => x.Current);
+            return (current, history.ReadSummary(current));
+        });
+        if (found is not var (item, summary))
+        {
+            if (!launcher.Canceled) AppDialog.Tell(host.Window, "Сейвы не сверены", launcher.LastError ?? "Подробности в журнале.");
+            return null;
+        }
+        summaries[item.Id] = summary;
+        return (item, summary, launcher.Outcome switch
+        {
+            SyncOutcome.Loaded => "\n\nС сервера только что загружены более новые сейвы.",
+            SyncOutcome.Offline => "\n\nНет связи с сервером. Если там есть более новые сейвы, позже придётся выбрать, какие оставить.",
+            _ => "",
+        });
+    }
 
     async Task Restore()
     {
-        if (Selected is not { } item || config is null || host.Busy) return;
-        var current = Current;
+        if (Selected is not { } item || config is null || host.Busy || await Latest() is not { } latest) return;
         if (AppDialog.Ask(host.Window, "Вернуть эти сейвы?",
-                "Следующая игра начнётся с них, и на другом компьютере тоже. Текущие сейвы не пропадут: они останутся в снимках и в копии на этом компьютере.",
-                WindowUi.Pair([("Вернуть", Info(item)), .. current is null ? Array.Empty<(string, SnapshotInfo)>() : [("Сейчас", Info(current))]])(),
+                "Следующая игра начнётся с них, и на другом компьютере тоже. Текущие сейвы не пропадут: они останутся в снимках и в копии на этом компьютере." + latest.Note,
+                WindowUi.Pair(("Вернуть", Info(item)), ("Сейчас", Info(latest.Item)))(),
                 "Вернуть", "Отмена") != 0) return;
         var launcher = new Launcher(host.Paths, host.Ui);
         var result = await host.Run(() => launcher.Restore(item));
@@ -198,11 +255,16 @@ sealed class HistoryPage : UserControl
 
     async Task Edit()
     {
-        if (host.Busy || Current is not { } current || summaries.GetValueOrDefault(current.Id) is not { } summary) return;
+        if (config is null || host.Busy || await Latest() is not { } latest) return;
+        if (latest.Summary is not { } summary)
+        {
+            AppDialog.Tell(host.Window, "Деньги и опыт не изменить", "Формат этого сейва незнаком, менять его небезопасно.");
+            return;
+        }
         var editor = new ProgressEditor(summary.Progress);
         if (AppDialog.Ask(host.Window, "Изменить деньги и опыт",
-                $"Изменятся текущие сейвы: {summary.Place ?? "сохранение игры"}, {current.Date}. Прежние останутся в снимках и в копии на этом компьютере. " +
-                "Следующая игра начнётся с новыми значениями, и на другом компьютере тоже.",
+                $"Изменятся текущие сейвы: {summary.Place ?? "сохранение игры"}, {latest.Item.Date}. Прежние останутся в снимках и в копии на этом компьютере. " +
+                "Следующая игра начнётся с новыми значениями, и на другом компьютере тоже." + latest.Note,
                 editor, "Изменить", "Отмена") != 0 || !editor.Ready) return;
         var wanted = editor.Value!;
         var launcher = new Launcher(host.Paths, host.Ui);
@@ -246,6 +308,7 @@ sealed class HistoryPage : UserControl
         if (host.Busy)
         {
             request++;
+            server.Cancel();
             status.Text = "";
         }
         else AppHost.Start(Reload());
@@ -260,7 +323,7 @@ sealed class HistoryPage : UserControl
     void ShowState()
     {
         var item = Selected;
-        tabs.IsEnabled = !host.Busy;
+        tabs.IsEnabled = server.IsEnabled = !host.Busy;
         restore.IsEnabled = !host.Busy && item is { Current: false };
         delete.IsEnabled = show.IsEnabled = !host.Busy && item is not null;
         edit.IsEnabled = !host.Busy && Current is { } current && summaries.GetValueOrDefault(current.Id) is not null;

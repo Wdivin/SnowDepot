@@ -300,4 +300,68 @@ public sealed class HistoryTests
         foreach (var kind in Enum.GetValues<HistoryKind>())
             Assert.Equal(27, History(box).ReadSummary(Read(box, kind)[0])?.Rank);
     }
+
+    static SyncOutcome Synchronize(Sandbox box, ILauncherUi? ui = null)
+    {
+        var launcher = new Launcher(box.Paths, ui ?? new SilentUi());
+        Assert.True(launcher.Sync() == LauncherResult.Success, launcher.LastError);
+        return launcher.Outcome;
+    }
+
+    [Fact]
+    public void Newer_saves_are_loaded_without_a_game()
+    {
+        using var box = Played();
+        Assert.Equal(SyncOutcome.Same, Synchronize(box));
+        var copies = Read(box, HistoryKind.Copy).Count;
+        box.PushFromOther("50");
+        Assert.Equal(SyncOutcome.Loaded, Synchronize(box));
+        Assert.Equal("50", box.LocalSave);
+        Assert.Equal(copies + 1, Read(box, HistoryKind.Copy).Count);
+        Assert.Equal("Перед загрузкой с сервера", Read(box, HistoryKind.Copy)[0].Origin);
+        Assert.Equal(SyncOutcome.Same, Synchronize(box));
+        box.AssertClean();
+    }
+
+    [Fact]
+    public void Unsent_saves_are_sent_without_a_game()
+    {
+        using var box = Played();
+        box.Disconnect();
+        Assert.True(Restore(box, Read(box, HistoryKind.Snapshot)[2]).Unsent);
+        Assert.Equal(SyncOutcome.Offline, Synchronize(box));
+        Assert.Equal("0", box.LocalSave);
+        box.Connect();
+        Assert.Equal(SyncOutcome.Sent, Synchronize(box));
+        Assert.Equal("0", box.ServerSave);
+        Assert.False(box.HasOfflineMark);
+    }
+
+    [Theory]
+    [InlineData(ConflictChoice.Server, SyncOutcome.Loaded, "50")]
+    [InlineData(ConflictChoice.Offline, SyncOutcome.Sent, "0")]
+    public void Conflict_without_a_game_is_decided_by_the_player(ConflictChoice choice, SyncOutcome outcome, string kept)
+    {
+        using var box = Played();
+        box.Disconnect();
+        Restore(box, Read(box, HistoryKind.Snapshot)[2]);
+        box.Connect();
+        box.PushFromOther("50");
+        Assert.Equal(outcome, Synchronize(box, new ChooseUi(choice)));
+        Assert.Equal(kept, box.LocalSave);
+        Assert.Equal(kept, box.ServerSave);
+        Assert.Single(Read(box, HistoryKind.Variant));
+    }
+
+    [Fact]
+    public void Unfinished_game_is_not_synchronized()
+    {
+        using var box = Played();
+        box.PushFromOther("50");
+        box.WriteManifest(Sandbox.NewId(), "GameRunning");
+        var launcher = new Launcher(box.Paths, new SilentUi());
+        Assert.Equal(LauncherResult.Failed, launcher.Sync());
+        Assert.Contains("незавершённая игра", launcher.LastError);
+        Assert.Equal("2", box.LocalSave);
+    }
 }

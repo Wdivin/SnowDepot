@@ -84,6 +84,29 @@ public sealed class Launcher(AppPaths paths, ILauncherUi ui)
         return LauncherResult.Success;
     });
 
+    /// <summary>Чем закончилась последняя сверка <see cref="Sync"/>.</summary>
+    public SyncOutcome Outcome { get; private set; }
+
+    /// <summary>Загружает более новые сейвы с сервера или отправляет туда неотправленные. Игру не запускает.</summary>
+    public LauncherResult Sync() => Guarded("Сверка с сервером", exclusive: true, (config, error) =>
+    {
+        if (config is null) throw error!;
+        var repository = OpenWithoutGame(config);
+        // Копия нужна, только если сейвы сейчас заменятся. Старые здесь не удаляются: одну из них игрок мог выбрать для возврата.
+        if (config.Copies && repository.CompareWithServer() == ServerState.NewerOnServer)
+        {
+            ui.Progress(LauncherStep.Copy);
+            new SaveCopies(config.Backups, log).Make(repository.Saves, CopyReason.Sync);
+        }
+        var before = repository.CurrentTree;
+        var result = repository.Sync(beforeGame: false);
+        Outcome = result == SyncResult.Offline ? SyncOutcome.Offline
+            : repository.CurrentTree != before ? SyncOutcome.Loaded
+            : result is SyncResult.LocalAhead or SyncResult.OfflineChosen ? SyncOutcome.Sent
+            : SyncOutcome.Same;
+        return LauncherResult.Success;
+    });
+
     /// <summary>После возврата или правки: сейвы записаны, но ещё не отправлены.</summary>
     public bool Unsent { get; private set; }
 
@@ -123,11 +146,8 @@ public sealed class Launcher(AppPaths paths, ILauncherUi ui)
         Guarded(mode, exclusive: true, (config, error) =>
         {
             if (config is null) throw error!;
-            if (Locate(config).Files.HasManifest)
-                throw new LauncherException("Есть незавершённая игра. Сначала заверши её или восстанови на главной.");
             if (reason == CopyReason.Edit) RequireGameStopped(config);
-            PathGuard.Check(config, paths).ThrowIfInvalid();
-            var repository = OpenRepository(config);
+            var repository = OpenWithoutGame(config);
             var copies = new SaveCopies(config.Backups, log);
             ui.Progress(LauncherStep.Copy);
             // Возврат ведёт к уже игравшему сейву, а правка — к новому, поэтому без копии она не делается.
@@ -143,6 +163,14 @@ public sealed class Launcher(AppPaths paths, ILauncherUi ui)
             if (config.Copies) copies.Trim(config.CopyCount, config.CopyDays);
             return LauncherResult.Success;
         });
+
+    SaveRepository OpenWithoutGame(LauncherConfig config)
+    {
+        if (Locate(config).Files.HasManifest)
+            throw new LauncherException("Есть незавершённая игра. Сначала заверши её или восстанови на главной.");
+        PathGuard.Check(config, paths).ThrowIfInvalid();
+        return OpenRepository(config);
+    }
 
     /// <summary>Даёт папку remote для подготовки сейвов и потом убирает её.</summary>
     bool InTemporaryFolder(Func<string, bool> action)

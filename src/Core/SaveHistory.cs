@@ -29,6 +29,7 @@ public sealed class SaveHistory(AppPaths paths, LauncherConfig config)
         {
             CopyReason.Restore => "Перед возвратом",
             CopyReason.Edit => "Перед изменением денег и опыта",
+            CopyReason.Sync => "Перед загрузкой с сервера",
             CopyReason.Replaced => "Сыграно до сбоя, на сервере были новее",
             _ => "Перед игрой",
         }, false)),

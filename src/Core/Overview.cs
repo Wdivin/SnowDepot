@@ -56,8 +56,8 @@ public sealed record Overview(OverviewState State, string? Message, SnapshotInfo
     }
 
     /// <summary>Обращается к серверу, может занять несколько секунд.</summary>
-    public ServerState ReadServer() =>
-        new SaveRepository(Config ?? throw new InvalidOperationException(), new LogWriter(new SilentUi()), new SilentUi()).CompareWithServer();
+    public static ServerState ReadServer(LauncherConfig config) =>
+        new SaveRepository(config, new LogWriter(new SilentUi()), new SilentUi()).CompareWithServer();
 
     public string? ReadServerAddress()
     {

@@ -7,12 +7,15 @@ namespace SnowDepot.App;
 public sealed partial class HomePage : UserControl
 {
     readonly AppHost host;
+    readonly ServerBar server;
     int request;
 
     internal HomePage(AppHost host)
     {
         this.host = host;
         InitializeComponent();
+        server = new ServerBar(() => AppHost.Start(Execute(x => x.Sync())), () => AppHost.Start(Refresh()));
+        ServerPlace.Child = server;
         host.Ui.Progressed += ShowStep;
         host.BusyChanged += ShowBusy;
         host.SettingsChanged += () => AppHost.Start(Refresh());
@@ -23,32 +26,10 @@ public sealed partial class HomePage : UserControl
     {
         if (host.Busy) return null;
         var id = ++request;
-        RefreshButton.IsEnabled = false;
-        ServerState? state = null;
         var overview = await Task.Run(() => Overview.Read(host.Paths));
         if (id != request || host.Busy) return null;
         Show(overview);
-        if (overview.State == OverviewState.Ready)
-        {
-            ServerText.Text = "Проверяю сервер…";
-            string text;
-            try
-            {
-                state = await Task.Run(overview.ReadServer);
-                text = state switch
-                {
-                    ServerState.Synchronized => "Совпадают с сервером.",
-                    ServerState.Unsent => "Есть неотправленные сейвы. Они отправятся при следующем запуске игры.",
-                    ServerState.NewerOnServer => "На сервере есть более новые сейвы.",
-                    _ => "Нет связи с сервером.",
-                };
-            }
-            catch (Exception ex) when (AppHost.IsExpected(ex)) { text = ex.Message; }
-            if (id != request) return state;
-            ServerText.Text = text;
-        }
-        RefreshButton.IsEnabled = true;
-        return state;
+        return overview.State == OverviewState.Ready ? await server.Check(overview.Config!) : null;
     }
 
     void Show(Overview overview)
@@ -112,7 +93,6 @@ public sealed partial class HomePage : UserControl
         host.SaveSettings(settings);
     }
 
-    void OnRefresh(object sender, RoutedEventArgs e) => AppHost.Start(Refresh());
     void OnPlay(object sender, RoutedEventArgs e) => AppHost.Start(Execute(x => x.Play()));
 
     internal async Task Execute(Func<Launcher, LauncherResult> action)
@@ -143,9 +123,12 @@ public sealed partial class HomePage : UserControl
     {
         ProgressCard.Visibility = Visible(host.Busy);
         // Во время работы прежнее состояние неверно, новое покажет Refresh.
-        if (host.Busy) SaveCard.Visibility = NoticeCard.Visibility = Visibility.Collapsed;
+        if (host.Busy)
+        {
+            SaveCard.Visibility = NoticeCard.Visibility = Visibility.Collapsed;
+            server.Cancel();
+        }
         PlayButton.IsEnabled = !host.Busy;
-        RefreshButton.IsEnabled = !host.Busy;
         foreach (Button button in NoticeButtons.Children) button.IsEnabled = !host.Busy;
     }
 

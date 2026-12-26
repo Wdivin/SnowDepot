@@ -267,7 +267,7 @@ public sealed partial class WindowTests
             return ShutdownBlockReasonQuery(handle, null, ref size);
         }
 
-        await screen.Until(() => screen.Shows("Совпадают с сервером."), "состояние");
+        await screen.Until(() => screen.Shows("На сервере те же сейвы"), "состояние");
         Assert.True(Allowed());
         File.WriteAllText(box.HoldFile, "");
         await screen.Click("Играть");
@@ -285,7 +285,7 @@ public sealed partial class WindowTests
     {
         using var box = new Sandbox();
         using var screen = new Screen(box, "Отчёт об ошибке", "Скопировать и открыть GitHub");
-        await screen.Until(() => screen.Shows("Совпадают с сервером."), "состояние");
+        await screen.Until(() => screen.Shows("На сервере те же сейвы"), "состояние");
         File.Delete(box.GameExe);
         await screen.Click("Играть");
         await screen.Until(() => screen.Copied is not null && !screen.Host.Busy, "отчёт");

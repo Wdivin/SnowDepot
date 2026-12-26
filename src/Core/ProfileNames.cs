@@ -74,7 +74,8 @@ public sealed class ProfileNames
         if (!IsTaken(name)) return name;
         foreach (var mark in new[] { $" ({computer})" }.Concat(Enumerable.Range(2, 1000).Select(x => " " + x)))
         {
-            if (mark.Length > MaxLength / 2) continue;
+            // Имя компьютера в Windows — до 15 знаков, оно должно поместиться. Своё название может быть и длиннее.
+            if (mark.Length > MaxLength * 2 / 3) continue;
             var next = (name.Length + mark.Length > MaxLength ? name[..(MaxLength - mark.Length)].TrimEnd() : name) + mark;
             if (!IsTaken(next)) return next;
         }

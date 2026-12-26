@@ -366,6 +366,8 @@ public sealed class ConnectTests : LocalBase
         Assert.Equal("Андрей", names.FreeName("Андрей", "Дом"));
         Assert.Equal("Маша 2", names.FreeName("маша", "Дом").Replace("маша", "Маша"));
         Assert.Equal("Маша (Ноутбук)", names.FreeName("Маша", "Ноутбук"));
+        Assert.Equal("Маша (DESKTOP-ABC1234)", names.FreeName("Маша", "DESKTOP-ABC1234"));
+        Assert.Equal(new string('я', 12) + " (DESKTOP-ABC1234)", names.FreeName(new string('я', 30), "DESKTOP-ABC1234"));
         Assert.Equal(new string('я', 24) + " (Дом)", names.FreeName(new string('я', 30), "Дом"));
         Assert.Equal("Маша 2", names.FreeName("Маша", new string('к', 40)));
     }

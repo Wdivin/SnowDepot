@@ -136,7 +136,7 @@ public sealed partial class WindowTests
         using var box = new Sandbox();
         AddRealSave(box);
         using var screen = new Screen(box);
-        await screen.Until(() => screen.Shows("На сервере есть более новые сейвы."), "состояние сервера");
+        await screen.Until(() => screen.Shows("На сервере есть более новые сейвы"), "состояние сервера");
         File.WriteAllText(box.HoldFile, "");
         await screen.Click("Играть");
         await screen.Until(() => screen.Shows("Игра запущена"), "запуск игры");
@@ -151,7 +151,7 @@ public sealed partial class WindowTests
         Assert.False(screen.FindButton("Играть")!.IsEnabled);
 
         File.Delete(box.HoldFile);
-        await screen.Until(() => screen.Shows("Совпадают с сервером."), "конец игры");
+        await screen.Until(() => screen.Shows("На сервере те же сейвы"), "конец игры");
         Assert.True(screen.Shows("Вашингтон, Бухта Солес"));
         Assert.Equal("1", box.ServerSave);
         box.AssertClean();
@@ -166,10 +166,10 @@ public sealed partial class WindowTests
         box.Run("play");
         box.Disconnect();
         using var screen = new Screen(box, "Отмена");
-        await screen.Until(() => screen.Shows("Нет связи с сервером."), "состояние сервера");
+        await screen.Until(() => screen.Shows("Нет связи с сервером"), "состояние сервера");
         await screen.Click("Играть");
         await screen.Until(() => screen.Dialogs.Count == 1 && !screen.Host.Busy, "вопрос");
-        await screen.Until(() => screen.Shows("Нет связи с сервером."), "обновление состояния");
+        await screen.Until(() => screen.Shows("Нет связи с сервером"), "обновление состояния");
         await ShotDialog(screen.Dialogs[0], "dialog-offline");
         Assert.Equal("1", box.LocalSave);
     });
@@ -193,7 +193,7 @@ public sealed partial class WindowTests
 
         screen.Answer("Оставить офлайн");
         await screen.Click("Играть");
-        await screen.Until(() => screen.Shows("Совпадают с сервером.") && !screen.Host.Busy, "конец игры");
+        await screen.Until(() => screen.Shows("На сервере те же сейвы") && !screen.Host.Busy, "конец игры");
         Assert.Equal("3", box.ServerSave);
         box.AssertClean();
     });
@@ -203,7 +203,7 @@ public sealed partial class WindowTests
     {
         using var box = new Sandbox();
         using var screen = new Screen(box, "Повторить", "Закрыть");
-        await screen.Until(() => screen.Shows("Совпадают с сервером."), "состояние");
+        await screen.Until(() => screen.Shows("На сервере те же сейвы"), "состояние");
         File.Delete(box.GameExe);
         await screen.Click("Играть");
         await screen.Until(() => screen.Dialogs.Count == 2 && !screen.Host.Busy, "две ошибки");
@@ -224,7 +224,7 @@ public sealed partial class WindowTests
         await screen.Until(() => screen.Shows("Прошлая игра не завершена"), "предупреждение");
         await UiThread.Shot(screen.Window, "interrupted");
         await screen.Click("Только восстановить");
-        await screen.Until(() => screen.Shows("Совпадают с сервером."), "восстановление");
+        await screen.Until(() => screen.Shows("На сервере те же сейвы"), "восстановление");
         Assert.Equal("8", box.ServerSave);
         box.AssertClean();
     });
@@ -244,7 +244,7 @@ public sealed partial class WindowTests
         await screen.Click("Перенести");
         await screen.Until(() => screen.Shows("Всё готово"), "перенос");
         await screen.Click("На главную");
-        await screen.Until(() => screen.Shows("Совпадают с сервером."), "главная");
+        await screen.Until(() => screen.Shows("На сервере те же сейвы"), "главная");
         await ShotDialog(screen.Dialogs[0], "dialog-import");
         Assert.True(Directory.Exists(Path.Combine(script.Repository, ".git")));
         Assert.Equal(box.GameExe, Settings.Load(box.Paths.SettingsFile).Folders.GameExe);
@@ -355,7 +355,7 @@ public sealed partial class WindowTests
         AddRealSave(box);
         box.Run("play");
         using var screen = new Screen(box);
-        await screen.Until(() => screen.Shows("Совпадают с сервером."), "состояние");
+        await screen.Until(() => screen.Shows("На сервере те же сейвы"), "состояние");
         foreach (var theme in new[] { AppTheme.Light, AppTheme.Dark })
         {
             AppHost.ApplyTheme(theme);

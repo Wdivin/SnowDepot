@@ -5,7 +5,7 @@ using System.Text.RegularExpressions;
 namespace SnowDepot;
 
 /// <summary>Почему сделана копия. Записывается в имя файла.</summary>
-public enum CopyReason { Game, Restore, Replaced, Edit }
+public enum CopyReason { Game, Restore, Replaced, Edit, Sync }
 
 /// <summary>
 /// Архивы сейвов на этом компьютере. Не зависят от Git: пригодятся, если снимок ушёл из истории при сжатии

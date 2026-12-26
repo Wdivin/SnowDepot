@@ -56,16 +56,18 @@ public sealed partial class WindowTests
         using var box = new Sandbox();
         AddRealSave(box);
         box.Run("play");
-        using var screen = new Screen(box, "Отмена", "Изменить", "Изменить", "Понятно");
+        using var screen = new Screen(box, "Отмена", "Изменить", "Отмена", "Отмена");
         await OpenHistory(screen, "Снимки", 1);
         await screen.Until(() => screen.FindButton("Изменить деньги и опыт…") is { IsEnabled: true }, "подробности");
         await UiThread.Shot(screen.Window, "history-edit");
 
         // Без изменений кнопка выключена, а закрытый диалог ничего не меняет.
         await screen.Click("Изменить деньги и опыт…");
+        await screen.Until(() => screen.Dialogs.Count == 1, "диалог");
         Assert.False(screen.Dialogs[0].Choices[0].IsEnabled);
         Assert.Contains("Вашингтон, Бухта Солес", screen.Dialogs[0].Message);
 
+        await screen.Until(() => screen.FindButton("Изменить деньги и опыт…") is { IsEnabled: true }, "подробности");
         screen.Opening = dialog =>
         {
             var editor = Find<ProgressEditor>(dialog);
@@ -89,8 +91,7 @@ public sealed partial class WindowTests
         Assert.Contains("\"money\":250000,\"rank\":11,\"experience\":13700", Sandbox.Git(box.Server, "show", "main:remote/CompleteSave.cfg"));
         await UiThread.Shot(screen.Window, "history-edited");
 
-        // Возврат к прежнему рангу возвращает и прежний опыт. Отказ объясняется.
-        AddRealSave(box, "level_ru_08_02", 30);
+        // Возврат к прежнему рангу возвращает и прежний опыт.
         screen.Opening = dialog =>
         {
             var editor = Find<ProgressEditor>(dialog);
@@ -99,12 +100,19 @@ public sealed partial class WindowTests
             rank.SelectedItem = 11;
             Assert.Equal("13700", Descendants<TextBox>(editor).ElementAt(1).Text);
             Assert.False(dialog.Choices[0].IsEnabled);
-            Descendants<TextBox>(editor).First().Text = "1";
         };
         await screen.Until(() => screen.FindButton("Изменить деньги и опыт…") is { IsEnabled: true }, "подробности");
         await screen.Click("Изменить деньги и опыт…");
-        await screen.Until(() => screen.Dialogs.Count == 4, "отказ");
-        Assert.Contains("На сервере были другие сейвы", screen.Dialogs[3].Message);
+        await screen.Until(() => screen.Dialogs.Count == 3, "диалог");
+
+        // Менять предлагается то, что новее: сейвы с сервера загружаются до вопроса.
+        AddRealSave(box, "level_ru_08_02", 30);
+        await screen.Until(() => screen.FindButton("Изменить деньги и опыт…") is { IsEnabled: true }, "подробности");
+        await screen.Click("Изменить деньги и опыт…");
+        await screen.Until(() => screen.Dialogs.Count == 4, "диалог");
+        Assert.Contains("Белозерские Пашни, Институт", screen.Dialogs[3].Message);
+        Assert.Contains("только что загружены", screen.Dialogs[3].Message);
+        await ShotDialog(screen.Dialogs[3], "dialog-edit-loaded");
 
         static T Find<T>(DependencyObject parent) => Descendants<T>(parent).First();
         static IEnumerable<T> Descendants<T>(DependencyObject parent)
@@ -115,6 +123,42 @@ public sealed partial class WindowTests
                 foreach (var deeper in Descendants<T>(child)) yield return deeper;
             }
         }
+    });
+
+    [Fact]
+    public Task Server_state_is_visible_and_saves_are_synchronized() => UiThread.Run(async () =>
+    {
+        using var box = new Sandbox();
+        AddRealSave(box);
+        using var screen = new Screen(box);
+        await screen.Until(() => screen.Shows("более новые сейвы"), "новые сейвы на сервере");
+        await UiThread.Shot(screen.Window, "server-newer");
+        await screen.Click("Загрузить");
+        await screen.Until(() => screen.Shows("На сервере те же сейвы") && screen.Shows("Вашингтон, Бухта Солес"), "загрузка");
+        Assert.Null(screen.FindButton("Загрузить"));
+        await UiThread.Shot(screen.Window, "server-same");
+
+        AddRealSave(box, "level_ru_08_02", 30);
+        await OpenHistory(screen, "Снимки", 0);
+        await screen.Until(() => screen.FindButton("Загрузить") is not null, "новые сейвы на сервере");
+        await UiThread.Shot(screen.Window, "history-newer");
+        await screen.Click("Загрузить");
+        await screen.Until(() => screen.Shows("Загружены более новые") && screen.Shows("Белозерские Пашни, Институт"), "загрузка");
+        await screen.Until(() => screen.Shows("На сервере те же сейвы"), "состояние");
+
+        box.Disconnect();
+        await screen.Click("Проверить сервер");
+        await screen.Until(() => screen.Shows("Нет связи с сервером"), "нет связи");
+        File.WriteAllText(box.RepoSave, "5");
+        Sandbox.Git(box.Repo, "commit", "--quiet", "-am", "офлайн");
+        box.Connect();
+        await screen.Click("Проверить сервер");
+        await screen.Until(() => screen.Shows("ещё не отправлены"), "неотправленные");
+        await UiThread.Shot(screen.Window, "history-unsent");
+        await screen.Click("Отправить");
+        await screen.Until(() => screen.Shows("Сейвы отправлены на сервер.") && screen.Shows("На сервере те же сейвы"), "отправка");
+        Assert.Equal("5", box.ServerSave);
+        await UiThread.Shot(screen.Window, "history-sent");
     });
 
     /// <summary>Те же страницы с вымышленными данными: снимки для README.</summary>
@@ -143,7 +187,7 @@ public sealed partial class WindowTests
         Sandbox.Git(box.Repo, "push", "--quiet", "--force", "origin", "main");
 
         using var screen = new Screen(box);
-        await screen.Until(() => screen.Shows("Совпадают с сервером."), "состояние сервера");
+        await screen.Until(() => screen.Shows("На сервере те же сейвы"), "состояние сервера");
         CheckNames(screen);
         await UiThread.Shot(screen.Window, "readme-home");
         await OpenHistory(screen, "Снимки", 1);
@@ -233,7 +277,7 @@ public sealed partial class WindowTests
         using var screen = new Screen(box, new UpdateController(service), []);
 
         await screen.Until(() => screen.Shows("Найдено обновление " + name), "находка");
-        await screen.Until(() => screen.Shows("Совпадают"), "главная");
+        await screen.Until(() => screen.Shows("На сервере те же"), "главная");
         await UiThread.Shot(screen.Window, "update-found");
         await screen.Click("Что нового");
         Assert.EndsWith("/releases/tag/v" + name, screen.Opened.Single());

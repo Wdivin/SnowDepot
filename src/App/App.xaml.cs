@@ -2,6 +2,7 @@ using System.IO;
 using System.Security.Cryptography;
 using System.Text;
 using System.Windows;
+using System.Windows.Input;
 
 namespace SnowDepot.App;
 
@@ -15,6 +16,14 @@ public partial class App : System.Windows.Application
 
     /// <summary>WPF запускает OnStartup сам, как только создан объект App. Тестам настоящее окно не нужно.</summary>
     internal static bool SkipStartup { get; set; }
+
+    /// <summary>Над любой доступной кнопкой указатель превращается в руку. Над недоступной остаётся стрелка.</summary>
+    static App() => EventManager.RegisterClassHandler(typeof(System.Windows.Controls.Button), Mouse.QueryCursorEvent, new QueryCursorEventHandler((_, e) =>
+    {
+        if (e.Handled) return;
+        e.Cursor = Cursors.Hand;
+        e.Handled = true;
+    }));
 
     public static Version CurrentVersion => typeof(App).Assembly.GetName().Version!;
 

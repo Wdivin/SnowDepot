@@ -1,0 +1,16 @@
+name: Try
+on:
+  push:
+    branches: ['stage/1.4-ci']
+permissions:
+  contents: read
+  actions: read
+jobs:
+  inner:
+    uses: ./.github/workflows/try-inner.yml
+  after:
+    needs: inner
+    if: ${{ !cancelled() && needs.inner.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo "result=${{ needs.inner.result }} value=${{ needs.inner.outputs.value }}"

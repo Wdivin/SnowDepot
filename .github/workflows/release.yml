@@ -23,12 +23,16 @@ concurrency:
 jobs:
   verify:
     if: github.ref == 'refs/heads/main' && (inputs.channel == 'stable' || (inputs.rc != '0' && inputs.rc != ''))
+    permissions:
+      contents: read
+      actions: read
     uses: ./.github/workflows/build.yml
     with:
       revision: ${{ inputs.channel == 'stable' && '0' || inputs.rc }}
   publish:
     needs: verify
-    if: github.ref == 'refs/heads/main'
+    # Уже проверенные тесты пропускаются, но сама проверка и сборка обязаны завершиться успешно.
+    if: ${{ !cancelled() && github.ref == 'refs/heads/main' && needs.verify.result == 'success' }}
     runs-on: windows-latest
     timeout-minutes: 10
     permissions:

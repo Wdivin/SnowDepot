@@ -3,7 +3,7 @@
              xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
              xmlns:app="clr-namespace:SnowDepot.App">
   <UserControl.Resources>
-    <Style x:Key="PlayButtonStyle" TargetType="Button">
+    <Style x:Key="PlayButtonStyle" TargetType="app:RaisedButton">
       <Setter Property="Foreground" Value="{DynamicResource TextOnAccentFillColorPrimaryBrush}" />
       <Setter Property="Background" Value="{DynamicResource AccentFillColorDefaultBrush}" />
       <Setter Property="FocusVisualStyle">
@@ -21,23 +21,36 @@
       </Setter>
       <Setter Property="Template">
         <Setter.Value>
-          <ControlTemplate TargetType="Button">
-            <Grid x:Name="Whole" MinHeight="84">
-              <Border CornerRadius="12" Background="{TemplateBinding Background}" />
-              <DockPanel>
-                <Grid Width="46" Height="46" Margin="20,12,0,12" VerticalAlignment="Center">
-                  <Ellipse Fill="{TemplateBinding Foreground}" />
-                  <Path Data="M0,0 L14,8.5 L0,17 Z" Fill="{TemplateBinding Background}" Stroke="{TemplateBinding Background}" StrokeThickness="2"
-                        StrokeLineJoin="Round" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="5,0,0,0" />
-                </Grid>
-                <StackPanel VerticalAlignment="Center" Margin="16,12,8,12">
-                  <TextBlock Text="{Binding Content, RelativeSource={RelativeSource TemplatedParent}}" FontSize="18" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Foreground="{TemplateBinding Foreground}" />
-                  <TextBlock x:Name="More" Text="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}" FontSize="13" Margin="0,2,0,0" TextTrimming="CharacterEllipsis" Foreground="{TemplateBinding Foreground}" />
-                </StackPanel>
-                <app:MountainArt Radius="12" />
-              </DockPanel>
-              <Border x:Name="Light" CornerRadius="12" Background="White" Opacity="0" />
-              <Border x:Name="Shade" CornerRadius="12" Background="Black" Opacity="0" />
+          <ControlTemplate TargetType="app:RaisedButton">
+            <!-- Нижняя грань стоит на месте, поэтому кнопка не убегает из-под указателя. -->
+            <Grid x:Name="Whole" Background="Transparent">
+              <Grid x:Name="Edge" Margin="0,20,0,0">
+                <Border CornerRadius="12" Background="{TemplateBinding Background}" />
+                <Border CornerRadius="12" Background="Black" Opacity="0.4" />
+              </Grid>
+              <Grid MinHeight="84" Margin="0,0,0,5">
+                <Grid.RenderTransform>
+                  <TranslateTransform Y="{Binding Offset, RelativeSource={RelativeSource TemplatedParent}}" />
+                </Grid.RenderTransform>
+                <Border CornerRadius="12" Background="{TemplateBinding Background}" />
+                <DockPanel>
+                  <Grid Width="46" Height="46" Margin="20,12,0,12" VerticalAlignment="Center" RenderTransformOrigin="0.5,0.5">
+                    <Grid.RenderTransform>
+                      <ScaleTransform ScaleX="{Binding Zoom, RelativeSource={RelativeSource TemplatedParent}}" ScaleY="{Binding Zoom, RelativeSource={RelativeSource TemplatedParent}}" />
+                    </Grid.RenderTransform>
+                    <Ellipse Fill="{TemplateBinding Foreground}" />
+                    <Path Data="M0,0 L14,8.5 L0,17 Z" Fill="{TemplateBinding Background}" Stroke="{TemplateBinding Background}" StrokeThickness="2"
+                          StrokeLineJoin="Round" HorizontalAlignment="Center" VerticalAlignment="Center" Margin="5,0,0,0" />
+                  </Grid>
+                  <StackPanel VerticalAlignment="Center" Margin="16,12,8,12">
+                    <TextBlock Text="{Binding Content, RelativeSource={RelativeSource TemplatedParent}}" FontSize="18" FontWeight="SemiBold" TextTrimming="CharacterEllipsis" Foreground="{TemplateBinding Foreground}" />
+                    <TextBlock x:Name="More" Text="{Binding Tag, RelativeSource={RelativeSource TemplatedParent}}" FontSize="13" Margin="0,2,0,0" TextTrimming="CharacterEllipsis" Foreground="{TemplateBinding Foreground}" />
+                  </StackPanel>
+                  <app:MountainArt Radius="12" />
+                </DockPanel>
+                <Border x:Name="Light" CornerRadius="12" Background="White" Opacity="0" />
+                <Border x:Name="Shade" CornerRadius="12" Background="Black" Opacity="0" />
+              </Grid>
             </Grid>
             <ControlTemplate.Triggers>
               <Trigger Property="Tag" Value="{x:Null}">
@@ -52,6 +65,7 @@
               </Trigger>
               <Trigger Property="IsEnabled" Value="False">
                 <Setter TargetName="Whole" Property="Opacity" Value="0.45" />
+                <Setter TargetName="Edge" Property="Visibility" Value="Hidden" />
               </Trigger>
             </ControlTemplate.Triggers>
           </ControlTemplate>
@@ -96,7 +110,7 @@
         </StackPanel>
       </Border>
 
-      <Button x:Name="PlayButton" Content="Играть" Click="OnPlay" Style="{StaticResource PlayButtonStyle}"
+      <app:RaisedButton x:Name="PlayButton" Content="Играть" Click="OnPlay" Style="{StaticResource PlayButtonStyle}"
               HorizontalAlignment="Stretch" Visibility="Collapsed" />
       <TextBlock x:Name="Facts" Style="{DynamicResource Secondary}" Margin="2,8,0,0" Visibility="Collapsed" />
 

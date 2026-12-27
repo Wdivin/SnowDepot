@@ -1,5 +1,7 @@
+using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Input;
 using SnowDepot.App;
 
 namespace SnowDepot.Tests;
@@ -65,6 +67,54 @@ public sealed partial class WindowTests
         Assert.False(screen.Shows("Последние игры"));
         Assert.Equal("Новая игра", screen.FindButton("Играть: Маша")!.Tag);
         await UiThread.Shot(screen.Window, "home-new");
+    });
+
+    [Theory]
+    [InlineData(true, false, false, 0)]
+    [InlineData(true, true, false, -2)]
+    [InlineData(true, true, true, 4)]
+    [InlineData(true, false, true, 4)]
+    [InlineData(false, true, true, 0)]
+    public void Raised_button_moves(bool moves, bool over, bool pressed, double expected) =>
+        Assert.Equal(expected, RaisedButton.Target(moves, over, pressed).Offset);
+
+    [Fact]
+    public Task Buttons_look_clickable() => UiThread.Run(async () =>
+    {
+        using var box = new Sandbox();
+        AddRealSave(box);
+        box.Run("play");
+        using var screen = new Screen(box);
+        await screen.Until(() => screen.Shows("Последние игры") && screen.Shows("На сервере те же сейвы"), "главная");
+        Assert.All(screen.All<Button>(), x =>
+        {
+            var query = new QueryCursorEventArgs(Mouse.PrimaryDevice, 0) { RoutedEvent = Mouse.QueryCursorEvent };
+            x.RaiseEvent(query);
+            Assert.Equal(Cursors.Hand, query.Cursor);
+            // Оформление Windows при этом остаётся прежним.
+            Assert.Equal(14, x.FontSize);
+        });
+        Assert.All(screen.All<ListBox>().First().Items.Cast<ListBoxItem>(), x => Assert.Equal(Cursors.Hand, x.Cursor));
+
+        var play = (RaisedButton)screen.FindButton("Играть")!;
+        await UiThread.Shot(screen.Window, "play-rest");
+        RaisedButton.Animated = () => true;
+        try
+        {
+            var space = new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(play)!, 0, Key.Space) { RoutedEvent = Keyboard.KeyDownEvent };
+            play.RaiseEvent(space);
+            await screen.Until(() => play.IsPressed && play.Offset == 4, "нажатие");
+            await UiThread.Shot(screen.Window, "play-pressed");
+            // Фокус ушёл до отпускания: кнопка поднимается, игра не запускается.
+            play.RaiseEvent(new KeyboardFocusChangedEventArgs(Keyboard.PrimaryDevice, 0, play, null) { RoutedEvent = Keyboard.LostKeyboardFocusEvent });
+            await screen.Until(() => !play.IsPressed && play.Offset == 0, "отпускание");
+        }
+        finally { RaisedButton.Animated = () => SystemParameters.ClientAreaAnimation; }
+        Assert.False(screen.Host.Busy);
+        play.BeginAnimation(RaisedButton.OffsetProperty, null);
+        play.BeginAnimation(RaisedButton.ZoomProperty, null);
+        (play.Offset, play.Zoom) = (-2, 1.1);
+        await UiThread.Shot(screen.Window, "play-over");
     });
 
     static readonly string Longest = new('Ш', 30);

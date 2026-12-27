@@ -63,9 +63,10 @@ jobs:
       fail-fast: false
       matrix:
         tests:
-          - { name: logic, project: Tests, part: 1, of: 3 }
-          - { name: logic, project: Tests, part: 2, of: 3 }
-          - { name: logic, project: Tests, part: 3, of: 3 }
+          - { name: logic, project: Tests, part: 1, of: 4 }
+          - { name: logic, project: Tests, part: 2, of: 4 }
+          - { name: logic, project: Tests, part: 3, of: 4 }
+          - { name: logic, project: Tests, part: 4, of: 4 }
           - { name: window, project: UiTests, part: 1, of: 3 }
           - { name: window, project: UiTests, part: 2, of: 3 }
           - { name: window, project: UiTests, part: 3, of: 3 }

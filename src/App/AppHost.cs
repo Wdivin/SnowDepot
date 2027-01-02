@@ -105,10 +105,11 @@ sealed class AppHost
     internal bool Quiet { get; set; }
 
     bool gameStarted;
+    bool returned;
 
     public void HideForGame()
     {
-        gameStarted = true;
+        (gameStarted, returned) = (true, false);
         if (Window is not { } window) return;
         switch (LoadSettings().App.DuringGame)
         {
@@ -131,12 +132,22 @@ sealed class AppHost
         if (!Quiet) (dialog ?? window).Activate();
     }
 
-    /// <summary>Возвращает окно после игры. false — игра не запускалась.</summary>
+    /// <summary>Игра закрылась, сейвы ещё сохраняются и отправляются. Ход этой работы должен быть виден.</summary>
+    public void ReturnFromGame()
+    {
+        if (!gameStarted || returned || LoadSettings().App.AfterGame != AfterGame.Show) return;
+        returned = true;
+        ShowWindow();
+    }
+
+    /// <summary>Вся работа после игры закончена. false — игра не запускалась.</summary>
     public bool EndGame(bool success)
     {
         if (!gameStarted) return false;
+        // Окно уже возвращалось. Если игрок его снова убрал, мешать не нужно, но ошибку он должен увидеть.
+        if (success) ReturnFromGame();
+        else ShowWindow();
         gameStarted = false;
-        if (!success || LoadSettings().App.AfterGame == AfterGame.Show) ShowWindow();
         return true;
     }
 

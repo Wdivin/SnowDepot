@@ -193,6 +193,42 @@ public sealed partial class WindowTests
         Assert.Equal(visible, screen.Window.IsVisible);
     });
 
+    /// <summary>Сохранение и отправка видны сразу после выхода из игры, а не когда всё уже закончилось.</summary>
+    [Theory]
+    [InlineData(GameWindow.Tray, false)]
+    [InlineData(GameWindow.Minimize, false)]
+    [InlineData(GameWindow.Tray, true)]
+    public Task Window_returns_before_the_saves_are_sent(GameWindow during, bool hideAgain) => UiThread.Run(async () =>
+    {
+        using var box = new Sandbox();
+        box.Settings.App.DuringGame = during;
+        box.SaveSettings();
+        using var screen = new Screen(box);
+        bool Away() => !screen.Window.IsVisible || screen.Window.WindowState == WindowState.Minimized;
+        File.WriteAllText(box.HoldFile, "");
+        await screen.Click("Играть");
+        await screen.Until(Away, "окно убрано");
+        await screen.Until(() => screen.Shows("Игра запущена"), "игра");
+
+        var returned = 0;
+        bool? working = null;
+        void Watch()
+        {
+            if (Away()) return;
+            returned++;
+            working ??= screen.Host.Busy;
+            if (hideAgain) screen.Window.Dispatcher.BeginInvoke(screen.Window.Hide);
+        }
+        screen.Window.IsVisibleChanged += (_, _) => Watch();
+        screen.Window.StateChanged += (_, _) => Watch();
+        File.Delete(box.HoldFile);
+        await screen.Until(() => screen.Tray.Messages.Count == 1, "уведомление");
+        Assert.True(working);
+        Assert.Equal(1, returned);
+        Assert.Equal(hideAgain, Away());
+        Assert.Equal("1", box.ServerSave);
+    });
+
     [Fact]
     public Task Program_can_close_itself_after_the_game() => UiThread.Run(async () =>
     {

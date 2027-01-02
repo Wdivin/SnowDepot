@@ -29,7 +29,11 @@ public sealed partial class MainWindow : Window
         host.BusyChanged += ShowUpdate;
         Closing += OnClosing;
         Loaded += (_, _) => AppHost.Start(CheckUpdates());
-        host.Ui.Progressed += step => { if (step == LauncherStep.Game) host.HideForGame(); };
+        host.Ui.Progressed += step =>
+        {
+            if (step == LauncherStep.Game) host.HideForGame();
+            if (step == LauncherStep.Save) host.ReturnFromGame();
+        };
         Show(!File.Exists(host.Paths.SettingsFile) ? "setup"
             : host.LoadSettings().App.AskProfile && ProfileNames.Known(host.Paths).Count > 1 ? "profiles" : "home");
     }
